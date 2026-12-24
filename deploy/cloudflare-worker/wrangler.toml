@@ -1,0 +1,7 @@
+name = "aico-telegram-relay"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Set secrets with the Cloudflare dashboard or:
+#   npx wrangler secret put TELEGRAM_BOT_TOKEN
+# Do not put secret values in this file.
