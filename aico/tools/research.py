@@ -158,23 +158,31 @@ class ResearchTools:
         return (grounded + others)[:10]
 
     def _news(self, compact: str, query: str) -> list[Source]:
-        found = google_news_search(compact, limit=8, timeout=self.timeout)
-        core = " ".join(keywords(query)[:4])
-        if core and core != compact:
+        queries: list[str] = []
+        kws = keywords(query)
+        core = " ".join(kws if len(kws) <= 5 else (kws[:3] + kws[-2:]))
+        compact_words = compact.split()
+        tail = " ".join(compact_words[-5:]) if len(compact_words) > 5 else ""
+        for q in (core, tail, compact):
+            if q and q not in queries:
+                queries.append(q)
+        batches: list[list[Source]] = []
+        for idx, q in enumerate(queries):
             try:
-                extra = google_news_search(core, limit=8, timeout=self.timeout)
+                batches.append(google_news_search(q, limit=8, timeout=self.timeout))
             except Exception as exc:  # noqa: BLE001
-                log.warning("second google-news query failed: %s", exc)
-                extra = []
-            # Interleave so niche-specific listicles from the core query are not buried.
-            merged: list[Source] = []
-            for i in range(max(len(found), len(extra))):
-                if i < len(extra):
-                    merged.append(extra[i])
-                if i < len(found):
-                    merged.append(found[i])
-            found = merged
-        return found
+                if idx == 0 and len(queries) == 1:
+                    raise
+                log.warning("google-news query %r failed: %s", q, exc)
+                batches.append([])
+        # Interleave so focused core/tail hits are not buried behind broader queries.
+        merged: list[Source] = []
+        max_len = max((len(b) for b in batches), default=0)
+        for i in range(max_len):
+            for batch in batches:
+                if i < len(batch):
+                    merged.append(batch[i])
+        return merged
 
     def grounded_note(self, query: str) -> str:
         return self.grounded_notes.get(query, "")

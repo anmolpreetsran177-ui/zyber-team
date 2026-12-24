@@ -139,3 +139,22 @@ def test_quality_agent_header_matches_model(company, monkeypatch) -> None:
     report = company.run_goal("Research a content niche")
     result = next(item for item in report.children if item.assignee == "quality").result or ""
     assert result.startswith("Quality verdict: fail\nScore: 30")
+
+
+def test_default_schedule_goal_keeps_location_and_filters_noise() -> None:
+    goal = "Research 3 current market or content trends relevant to a small online business in India."
+    q = search_query(goal)
+    assert "india" in q.split()
+    assert "or" not in q.split()
+    assert "relevant" not in q.split()
+    assert keywords(goal) == ["market", "content", "small", "online", "india"]
+
+    sources = [
+        _src("Wrangell, Alaska boat tour operator adopts online booking", "google-news"),
+        _src("How India Shops Online 2026 - Bain & Company", "google-news"),
+        _src("India's Content Economy: Growth, Trends & Global Outlook - IBEF", "google-news"),
+        _src("10 pm is Indias busiest hour for online orders: Report", "google-news"),
+    ]
+    kept, dropped = filter_relevant(goal, sources)
+    assert [s.title for s in dropped] == ["Wrangell, Alaska boat tour operator adopts online booking"]
+    assert len(kept) == 3

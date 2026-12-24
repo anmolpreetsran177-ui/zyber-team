@@ -7,6 +7,8 @@ import re
 from aico.models import Source
 
 STOPWORDS = {
+    "a", "an", "as", "at", "be", "by", "do", "go", "he", "if", "in", "is", "it", "me", "my",
+    "no", "of", "on", "or", "so", "to", "up", "we",
     "find", "the", "and", "for", "with", "from", "that", "this", "what", "when", "your", "about",
     "give", "show", "list", "make", "create", "write", "tell", "please", "some", "any", "all",
     "are", "was", "were", "will", "can", "could", "should", "would", "how", "why", "who", "which",
@@ -16,6 +18,8 @@ STOPWORDS = {
     "search", "volumes", "volume", "monetization", "monetisation", "propose", "draft", "strategy",
     "business", "their", "them", "they", "have", "has", "had", "not", "but", "you", "our", "its",
     "more", "most", "very", "use", "using", "based", "also", "get", "out", "per", "via",
+    "relevant", "related", "regarding", "specific", "useful", "helpful", "important",
+    "around", "across", "between", "within", "without", "through",
 }
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -41,12 +45,30 @@ def keywords(query: str) -> list[str]:
     return out
 
 
+_QUERY_KEEP = {"trending", "best", "top", "trends", "business"}
+
+
 def search_query(query: str) -> str:
     """Turn a goal sentence into a compact keyword query for search engines."""
     words = _WORD_RE.findall(query.lower())
-    kept = [w for w in words if w not in STOPWORDS or w in {"trending", "best", "top"}]
-    kept = [w for w in kept if not w.isdigit()]
+    kept: list[str] = []
+    for w in words:
+        if w.isdigit() or len(w) < 2:
+            continue
+        if w in STOPWORDS and w not in _QUERY_KEEP:
+            continue
+        if w not in kept:
+            kept.append(w)
     return " ".join(kept[:8]) or query
+
+
+def _matches(kw: str, words: set[str]) -> bool:
+    if kw in words:
+        return True
+    if len(kw) >= 4:
+        max_len = len(kw) + 4
+        return any(w.startswith(kw) and len(w) <= max_len for w in words)
+    return False
 
 
 def relevance_score(query_keywords: list[str], source: Source) -> float:
@@ -56,9 +78,9 @@ def relevance_score(query_keywords: list[str], source: Source) -> float:
     body = set(_stem(w) for w in _WORD_RE.findall((source.snippet + " " + source.url).lower()))
     score = 0.0
     for kw in query_keywords:
-        if kw in title:
+        if _matches(kw, title):
             score += 1.0
-        elif kw in body:
+        elif _matches(kw, body):
             score += 0.5
     return score / len(query_keywords)
 
