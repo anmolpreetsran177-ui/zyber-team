@@ -5,6 +5,12 @@ on:
     # Every 15 minutes. GitHub may delay scheduled runs, especially at the top of the hour.
     - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
+    inputs:
+      update_json:
+        description: "Optional Telegram update JSON from the Cloudflare Worker relay"
+        required: false
+        default: ""
+        type: string
   repository_dispatch:
     types: [telegram-update]
 
@@ -33,7 +39,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
       - name: Handle Telegram dispatch
-        if: github.event_name == 'repository_dispatch'
+        if: github.event_name == 'repository_dispatch' || (github.event_name == 'workflow_dispatch' && inputs.update_json != '')
         env:
           AICO_LLM_PROVIDER: ${{ vars.AICO_LLM_PROVIDER }}
           AICO_LLM_MODEL: ${{ vars.AICO_LLM_MODEL }}
@@ -46,7 +52,7 @@ jobs:
           TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.TELEGRAM_ALLOWED_USER_IDS }}
           AICO_LIVE_SEARCH: "1"
           AICO_DB_PATH: data/aico.db
-          UPDATE_JSON: ${{ toJson(github.event.client_payload.update) }}
+          UPDATE_JSON: ${{ github.event_name == 'repository_dispatch' && toJson(github.event.client_payload.update) || inputs.update_json }}
         run: |
           if [ -z "$TELEGRAM_BOT_TOKEN" ]; then
             echo "TELEGRAM_BOT_TOKEN is not set; skipping."
@@ -54,7 +60,7 @@ jobs:
           fi
           printf '%s' "$UPDATE_JSON" | python -m aico handle-update
       - name: Poll Telegram and run schedules
-        if: github.event_name != 'repository_dispatch'
+        if: github.event_name != 'repository_dispatch' && !(github.event_name == 'workflow_dispatch' && inputs.update_json != '')
         env:
           AICO_LLM_PROVIDER: ${{ vars.AICO_LLM_PROVIDER }}
           AICO_LLM_MODEL: ${{ vars.AICO_LLM_MODEL }}

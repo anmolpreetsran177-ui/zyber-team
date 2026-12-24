@@ -132,7 +132,7 @@ If the second message never arrives, open the GitHub **Actions** tab and read th
 
 The Workforce workflow also runs on a cron about every 15 minutes. Each run calls `poll-telegram` and `schedule-tick`. Replies can take up to that interval, and GitHub may delay scheduled jobs. This backup works with only GitHub and Telegram.
 
-Do not use Telegram long polling and a webhook at the same time. If you later run the bot on a PC, delete the webhook first:
+Once a Cloudflare webhook is active, the scheduled `Workforce` job automatically skips `getUpdates` (HTTP 409) and still runs `schedule-tick` for your daily goals. If you later run long polling on a PC, delete the webhook first:
 
 ```
 https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/deleteWebhook

@@ -74,36 +74,41 @@ class TelegramBot:
             self.send(chat_id, "Access denied. This bot only answers its owner.")
             log.warning("rejected telegram user %s", user_id)
             return "denied"
-        reply = self.dispatch(text)
+        try:
+            reply = self.dispatch(text)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("telegram command failed: %s", exc)
+            reply = f"Command failed: {exc}"
         self.send(chat_id, reply)
         return reply
 
     def dispatch(self, text: str) -> str:
-        if text.startswith("/start") or text.startswith("/help"):
+        raw = text.strip()
+        head, _, rest = raw.partition(" ")
+        cmd = head.split("@", 1)[0].lower()
+        arg = rest.strip()
+        if cmd in {"/start", "/help"}:
             return HELP_TEXT
-        if text.startswith("/status"):
+        if cmd == "/status":
             return self._status()
-        if text.startswith("/tasks"):
+        if cmd == "/tasks":
             return self._tasks()
-        if text.startswith("/memory"):
-            query = text[len("/memory") :].strip()
-            return self._memory(query)
-        if text.startswith("/schedule"):
+        if cmd == "/memory":
+            return self._memory(arg)
+        if cmd == "/schedule":
             ran = tick(self.company)
             if not ran:
                 return "No scheduled goals were due."
             return "Ran schedules: " + ", ".join(ran)
-        if text.startswith("/expense"):
-            return self._ledger("expense", text[len("/expense") :].strip())
-        if text.startswith("/income"):
-            return self._ledger("income", text[len("/income") :].strip())
-        if text.startswith("/finance"):
-            month = text[len("/finance") :].strip()
-            return self._finance(month)
-        if text.startswith("/goal"):
-            goal = text[len("/goal") :].strip()
+        if cmd == "/expense":
+            return self._ledger("expense", arg)
+        if cmd == "/income":
+            return self._ledger("income", arg)
+        if cmd == "/finance":
+            return self._finance(arg)
+        if cmd == "/goal":
             try:
-                cleaned = validate_goal(goal, self.company.settings.max_goal_chars)
+                cleaned = validate_goal(arg, self.company.settings.max_goal_chars)
             except ValidationError as exc:
                 return f"Invalid goal: {exc}"
             report = self.company.run_goal(cleaned, created_by="telegram")
@@ -120,9 +125,15 @@ class TelegramBot:
         params = {"offset": offset, "timeout": timeout}
         with httpx.Client(timeout=timeout + 10) as client:
             response = client.get(f"{self.api}/getUpdates", params=params)
+            if response.status_code == 409:
+                log.info("Telegram getUpdates skipped (HTTP 409: webhook or another poller is active)")
+                return []
             response.raise_for_status()
             data = response.json()
         if not data.get("ok"):
+            if data.get("error_code") == 409:
+                log.info("Telegram getUpdates skipped (409: webhook or another poller is active)")
+                return []
             raise RuntimeError(f"Telegram getUpdates failed: {data}")
         return list(data.get("result") or [])
 

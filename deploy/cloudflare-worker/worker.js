@@ -10,8 +10,10 @@
  *   TELEGRAM_BOT_TOKEN
  *   TELEGRAM_ALLOWED_USER_IDS   comma-separated numeric IDs
  *   TELEGRAM_WEBHOOK_SECRET     same value passed to setWebhook secret_token
- *   GITHUB_TOKEN                fine-grained PAT with Actions: write on the repo
+ *   GITHUB_TOKEN                fine-grained PAT with Actions: Read and write on the repo
  *   GITHUB_REPO                 owner/name
+ *   GITHUB_REF                  optional branch name (default: main)
+ *   GITHUB_WORKFLOW             optional workflow filename (default: workforce.yml)
  */
 
 export default {
@@ -66,19 +68,26 @@ export default {
       return new Response("missing github config", { status: 500 });
     }
 
-    const dispatch = await fetch(`https://api.github.com/repos/${repo}/dispatches`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/vnd.github+json",
-        "User-Agent": "aico-telegram-relay",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-      body: JSON.stringify({
-        event_type: "telegram-update",
-        client_payload: { update },
-      }),
-    });
+    const workflow = env.GITHUB_WORKFLOW || "workforce.yml";
+    const ref = env.GITHUB_REF || "main";
+    const dispatch = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/vnd.github+json",
+          "User-Agent": "aico-telegram-relay",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        body: JSON.stringify({
+          ref,
+          inputs: {
+            update_json: JSON.stringify(update),
+          },
+        }),
+      }
+    );
 
     if (!dispatch.ok) {
       const detail = await dispatch.text();
