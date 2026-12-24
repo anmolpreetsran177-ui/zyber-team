@@ -7,7 +7,7 @@ import httpx
 from aico.retry import retry_call
 from aico.security import assert_public_http_url
 
-USER_AGENT = "AICOResearch/0.1 (personal research bot; https://en.wikipedia.org/wiki/User-Agent_policy)"
+USER_AGENT = "ZyberTeamResearch/0.2 (https://github.com/anmolpreetsran177-ui/zyber-team; personal research bot) python-httpx"
 BROWSER_UA = (
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
     "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"

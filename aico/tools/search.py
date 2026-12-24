@@ -117,9 +117,12 @@ def duckduckgo_search(query: str, *, limit: int = 5, timeout: float = 20.0) -> l
     last_error: Exception | None = None
     for url, parser_cls in attempts:
         try:
-            html = get_text(url, timeout=timeout, user_agent=BROWSER_UA)
+            html = get_text(url, timeout=min(timeout, 8.0), user_agent=BROWSER_UA)
         except Exception as exc:  # noqa: BLE001
             last_error = exc
+            if "SSL" in str(exc) or "Connect" in type(exc).__name__:
+                # Connection-level block: the other endpoint fails the same way, so stop early.
+                break
             continue
         if _blocked(html):
             time.sleep(2)

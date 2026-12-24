@@ -35,7 +35,11 @@ class Company:
         self.memory = memory or MemoryStore(self.settings.db_path)
         self.bus = TaskBus(self.memory)
         self.llm = build_llm(self.settings)
-        self.tools = ResearchTools(live=self.settings.live_search, timeout=self.settings.http_timeout)
+        self.tools = ResearchTools(
+            live=self.settings.live_search,
+            timeout=self.settings.http_timeout,
+            gemini_model=self.settings.llm_model if self.settings.llm_provider == "gemini" else None,
+        )
         self.workers = {
             role: build_agent(
                 role,

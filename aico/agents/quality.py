@@ -26,7 +26,10 @@ class QualityAgent(Agent):
     role = "quality"
     instructions = (
         "You are the Quality Bot. Review other bots against accuracy, citations, banned claims, "
-        "and completeness. Reply with a short verdict."
+        "and completeness. Judge whether the output actually answers the GOAL: if the goal asks for "
+        "specific items (for example 3 niches) and the output does not deliver them, the verdict is FAIL. "
+        "Begin your reply with exactly two lines: 'VERDICT: PASS' or 'VERDICT: FAIL', then "
+        "'SCORE: <0-100>'. Then give a short explanation."
     )
 
     def handle(self, task: Task) -> AgentResult:
@@ -40,11 +43,18 @@ class QualityAgent(Agent):
             "OUTPUT:\n"
             f"{context or 'No output was available.'}\n"
             f"DETERMINISTIC_VERDICT: {verdict['verdict']}\n"
-            "Comment on accuracy, citations, banned claims, and completeness."
+            "Comment on accuracy, citations, banned claims, and completeness. "
+            "First line: 'VERDICT: PASS' or 'VERDICT: FAIL'. Second line: 'SCORE: <0-100>'."
         )
+        verdict = combine_with_model(verdict, llm_note)
+        model_line = verdict["model_verdict"] or "no VERDICT line"
+        if verdict["model_score"] is not None:
+            model_line += f" (score {verdict['model_score']})"
         body = (
             f"Quality verdict: {verdict['verdict']}\n"
             f"Score: {verdict['score']}\n"
+            f"Rule checks: {verdict['rule_verdict']} (score {verdict['rule_score']})\n"
+            f"Model review: {model_line}\n"
             f"Retry assignee: {verdict['retry_assignee'] or 'none'}\n"
             "Issues:\n"
             + ("\n".join(f"- {item}" for item in verdict["issues"]) or "- none")
@@ -84,6 +94,10 @@ def review_output(goal: str, output: str) -> dict:
         issues.append("Completeness: content output should be marked as a draft.")
         retry_assignee = retry_assignee or "content"
 
+    if "no relevant live sources found" in lowered or "search sources used: none" in lowered:
+        issues.append("Sources: live search found no relevant sources.")
+        retry_assignee = retry_assignee or "research"
+
     score = max(0, 100 - 20 * len(issues))
     verdict = "pass" if not issues else "fail"
     return {
@@ -92,6 +106,63 @@ def review_output(goal: str, output: str) -> dict:
         "issues": issues,
         "retry_assignee": retry_assignee,
         "goal": goal,
+    }
+
+
+_MODEL_VERDICT_RE = re.compile(
+    r"VERDICT\s*[:\-]\s*[*_\"'\x60]*\s*(PASS(?:ED)?|FAIL(?:ED)?|APPROVED|REJECTED)\b", re.IGNORECASE
+)
+_MODEL_SCORE_RE = re.compile(
+    r"SCORE\s*[:\-]\s*[*_\"'\x60]*\s*(\d{1,3})(?:\.\d+)?\s*(?:/\s*(100|10))?", re.IGNORECASE
+)
+
+
+def parse_model_review(text: str) -> tuple[str | None, int | None]:
+    """Read VERDICT: PASS/FAIL and SCORE: n from the model's review text."""
+    verdict = None
+    score = None
+    match = _MODEL_VERDICT_RE.search(text or "")
+    if match:
+        word = match.group(1).lower()
+        verdict = "pass" if word in {"pass", "passed", "approved"} else "fail"
+    smatch = _MODEL_SCORE_RE.search(text or "")
+    if smatch:
+        value = int(smatch.group(1))
+        if smatch.group(2) == "10":
+            value *= 10
+        score = max(0, min(100, value))
+    return verdict, score
+
+
+def combine_with_model(rule: dict, llm_note: str) -> dict:
+    """Header verdict/score follow the model's review, and never hide a rule failure."""
+    model_verdict, model_score = parse_model_review(llm_note)
+    issues = list(rule["issues"])
+    retry = rule["retry_assignee"]
+    final = rule["verdict"]
+    if model_verdict == "fail":
+        final = "fail"
+        issues.append("Model review: VERDICT FAIL.")
+        retry = retry or "research"
+    score = rule["score"]
+    if model_score is not None:
+        score = min(score, model_score) if rule["verdict"] == "fail" else model_score
+    if final == "pass" and model_verdict is None and model_score is not None and model_score < 50:
+        final = "fail"
+        issues.append(f"Model review: low score {model_score}.")
+        retry = retry or "research"
+    if final == "fail" and score >= 100:
+        score = 60
+    return {
+        **rule,
+        "verdict": final,
+        "score": score,
+        "issues": issues,
+        "retry_assignee": retry if final == "fail" else None,
+        "rule_verdict": rule["verdict"],
+        "rule_score": rule["score"],
+        "model_verdict": model_verdict,
+        "model_score": model_score,
     }
 
 
