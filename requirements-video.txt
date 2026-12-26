@@ -1,0 +1,7 @@
+# Optional $0 open-source video studio dependencies (installed by render-video.yml and locally)
+piper-tts>=1.2
+faster-whisper>=1.0
+Pillow>=10.0
+numpy>=1.26
+opencv-python-headless>=4.9
+yt-dlp>=2024.8

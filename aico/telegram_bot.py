@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import os
 import time
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from aico.logutil import get_logger
-from aico.memory import MemoryStore
 from aico.orchestrator import Company
 from aico.scheduler import tick
 from aico.security import ValidationError, validate_goal, validate_memory_query
+from aico.video.jobs import (
+    dispatch_github_render,
+    enqueue_video_job,
+    list_video_jobs,
+    load_video_settings,
+    parse_makevideo_args,
+    update_video_job,
+    update_video_setting,
+)
 
 log = get_logger("aico.telegram")
 
@@ -19,6 +29,11 @@ HELP_TEXT = """Zyber Team control bot
 
 /goal <text> — give the Manager a goal
 (or just type your goal as a normal message)
+/makevideo <topic or script> [45s] — create a 1080x1920 voiced Short MP4
+/clipvideo <url> — turn a long video URL into vertical Shorts (or upload a video <=20MB with caption /clipvideo)
+/video_status — latest video job status and QC report
+/video_queue — recent video production jobs
+/video_settings [key value] — view or change voice, duration, caption_style, visual_source
 /tasks — list recent tasks
 /status — company status
 /memory [query] — show or search shared memory
@@ -29,12 +44,13 @@ HELP_TEXT = """Zyber Team control bot
 /help — this message
 
 Working bots: manager, research, business, content, marketing, sales, automation, finance, quality.
-Sales drafts are never sent automatically.
+Sales drafts are never sent automatically. Videos are never published to YouTube without your approval.
 Only allowlisted Telegram user IDs can use this bot.
 """
 
 
 TELEGRAM_LIMIT = 4000
+TELEGRAM_BOT_DOWNLOAD_LIMIT_BYTES = 20 * 1024 * 1024
 
 
 def split_message(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
@@ -65,6 +81,7 @@ class TelegramBot:
         if not self.allowed:
             raise RuntimeError("TELEGRAM_ALLOWED_USER_IDS is empty. Refusing to start an open bot.")
         self.api = f"https://api.telegram.org/bot{self.token}"
+        self._current_chat_id: int | None = None
 
     def poll_forever(self) -> None:
         offset = int(self.company.memory.kv_get("telegram:offset") or "0")
@@ -83,8 +100,6 @@ class TelegramBot:
             offset = max(offset, int(update.get("update_id", 0)) + 1)
         self.company.memory.kv_set("telegram:offset", str(offset))
         if updates:
-            # Confirm processed updates on Telegram's side so a later run that lost
-            # its saved offset does not receive and answer them a second time.
             try:
                 self._get_updates(offset, timeout=0)
             except Exception as exc:  # noqa: BLE001
@@ -95,17 +110,24 @@ class TelegramBot:
         message = update.get("message") or update.get("edited_message") or {}
         chat = message.get("chat") or {}
         user = message.get("from") or {}
-        text = (message.get("text") or "").strip()
+        text = (message.get("text") or message.get("caption") or "").strip()
+        video_obj = message.get("video") or (
+            message.get("document") if str((message.get("document") or {}).get("mime_type", "")).startswith("video/") else None
+        )
         chat_id = chat.get("id")
         user_id = user.get("id")
-        if not chat_id or not text:
+        if not chat_id or (not text and not video_obj):
             return None
         if user_id not in self.allowed:
             self.send(chat_id, "Access denied. This bot only answers its owner.")
             log.warning("rejected telegram user %s", user_id)
             return "denied"
         try:
-            reply = self.dispatch(text)
+            if video_obj and (not text or text.lower().startswith("/clipvideo")):
+                reply = self._handle_uploaded_video(chat_id, video_obj)
+            else:
+                self._current_chat_id = chat_id
+                reply = self.dispatch(text)
         except Exception as exc:  # noqa: BLE001
             log.exception("telegram command failed: %s", exc)
             reply = f"Command failed: {exc}"
@@ -114,6 +136,7 @@ class TelegramBot:
         return reply
 
     def dispatch(self, text: str) -> str:
+        chat_id = getattr(self, "_current_chat_id", None)
         raw = text.strip()
         head, _, rest = raw.partition(" ")
         cmd = head.split("@", 1)[0].lower()
@@ -137,6 +160,16 @@ class TelegramBot:
             return self._ledger("income", arg)
         if cmd == "/finance":
             return self._finance(arg)
+        if cmd == "/makevideo":
+            return self._makevideo(arg, chat_id=chat_id)
+        if cmd == "/clipvideo":
+            return self._clipvideo(arg, chat_id=chat_id)
+        if cmd == "/video_status":
+            return self._video_status()
+        if cmd == "/video_queue":
+            return self._video_queue()
+        if cmd == "/video_settings":
+            return self._video_settings(arg)
         if cmd == "/goal":
             try:
                 cleaned = validate_goal(arg, self.company.settings.max_goal_chars)
@@ -148,12 +181,156 @@ class TelegramBot:
                 return summary
             return f"Goal #{report.goal_task.id} finished.\n\n{summary}"
         if not raw.startswith("/"):
-            # Plain message: treat it as a goal so the owner can just write normally.
             return self.dispatch("/goal " + raw)
         return "Unknown command. Send /help."
 
+    def _makevideo(self, arg: str, *, chat_id: int | None = None) -> str:
+        if not arg.strip():
+            return "Usage: /makevideo <topic or script> [45s]\nExample: /makevideo The unsolved mystery of D.B. Cooper 40s"
+        cfg = load_video_settings(self.company.memory)
+        topic, dur = parse_makevideo_args(arg, default_duration=cfg.duration)
+        cfg.duration = dur
+        job = enqueue_video_job(self.company.memory, kind="makevideo", payload=topic, duration=dur, chat_id=chat_id)
+
+        dispatched, info = dispatch_github_render(job, cfg)
+        if dispatched:
+            update_video_job(self.company.memory, job["id"], status="rendering", workflow_url=info)
+            return (
+                f"Queued Video Job #{job['id']} (Script-to-Video).\n"
+                f"Topic: {topic[:140]}\n"
+                f"Settings: {dur}s · voice={cfg.voice} · captions={cfg.caption_style}\n"
+                f"Rendering on free GitHub Actions now. The finished 1080x1920 MP4 will be sent here automatically (usually 1-2 min).\n"
+                f"Workflow: {info}"
+            )
+
+        if os.environ.get("AICO_INLINE_VIDEO", "").strip().lower() in {"1", "true", "yes"}:
+            from aico.video.render import render_script_to_video
+
+            out_mp4 = self.company.settings.content_dir / "videos" / f"job-{job['id']}.mp4"
+            update_video_job(self.company.memory, job["id"], status="rendering")
+            res = render_script_to_video(topic, out_mp4, llm=self.company.llm, settings=cfg)
+            if res.ok and res.output_path:
+                update_video_job(
+                    self.company.memory,
+                    job["id"],
+                    status="done",
+                    output_path=str(res.output_path),
+                    qc_summary=res.qc.summary_line(),
+                )
+                if chat_id:
+                    self.send_video(
+                        chat_id,
+                        res.output_path,
+                        caption=f"Video Job #{job['id']}: {res.script_title}\n{res.qc.summary_line()}",
+                    )
+                return f"Video Job #{job['id']} finished and passed QC.\n{res.qc.summary_line()}\nFile: {res.output_path}"
+            update_video_job(self.company.memory, job["id"], status="failed", qc_summary=res.qc.summary_line(), error=res.error)
+            return f"Video Job #{job['id']} failed QC: {res.error}"
+
+        return (
+            f"Queued Video Job #{job['id']} locally ({dur}s, voice={cfg.voice}).\n"
+            f'Run: python -m aico video-make "{topic[:120]}" --duration {dur}'
+        )
+
+    def _clipvideo(self, arg: str, *, chat_id: int | None = None) -> str:
+        url = arg.strip()
+        if not url:
+            return (
+                "Usage: /clipvideo <direct video URL or legally usable URL>\n"
+                "Or upload a video directly to this chat with caption /clipvideo (Telegram bot download limit: 20 MB)."
+            )
+        cfg = load_video_settings(self.company.memory)
+        job = enqueue_video_job(self.company.memory, kind="clipvideo", payload=url, duration=cfg.duration, chat_id=chat_id)
+        dispatched, info = dispatch_github_render(job, cfg)
+        if dispatched:
+            update_video_job(self.company.memory, job["id"], status="rendering", workflow_url=info)
+            return (
+                f"Queued Video Job #{job['id']} (Long-Video-to-Shorts).\n"
+                f"Source: {url[:180]}\n"
+                f"Rendering on free GitHub Actions now. Clips will arrive here once QC passes.\n"
+                f"Workflow: {info}"
+            )
+        return (
+            f"Queued Video Job #{job['id']} (clipvideo) locally.\n"
+            f'Run: python -m aico video-clip "{url[:180]}"'
+        )
+
+    def _handle_uploaded_video(self, chat_id: int, video_obj: dict[str, Any]) -> str:
+        file_size = int(video_obj.get("file_size") or 0)
+        if file_size > TELEGRAM_BOT_DOWNLOAD_LIMIT_BYTES:
+            mb = file_size / (1024 * 1024)
+            return (
+                f"That uploaded video is {mb:.1f} MB, which exceeds Telegram's 20 MB bot download limit (getFile).\n"
+                "Please send a direct download link with /clipvideo <url> instead (e.g., a public direct MP4 link)."
+            )
+        file_id = str(video_obj.get("file_id") or "")
+        if not file_id:
+            return "Could not read uploaded video file_id."
+        cfg = load_video_settings(self.company.memory)
+        job = enqueue_video_job(self.company.memory, kind="clipvideo", payload=f"telegram_file:{file_id}", duration=cfg.duration, chat_id=chat_id)
+        dispatched, info = dispatch_github_render(job, cfg)
+        if dispatched:
+            update_video_job(self.company.memory, job["id"], status="rendering", workflow_url=info)
+            return (
+                f"Queued Video Job #{job['id']} from your uploaded Telegram video ({file_size / (1024 * 1024):.1f} MB).\n"
+                f"Rendering on free GitHub Actions now. Vertical Shorts will be sent back here.\n"
+                f"Workflow: {info}"
+            )
+        return f"Queued Video Job #{job['id']} for Telegram file_id {file_id}."
+
+    def _video_status(self) -> str:
+        jobs = list_video_jobs(self.company.memory, limit=1)
+        if not jobs:
+            return "No video jobs yet. Start one with /makevideo <topic>."
+        j = jobs[-1]
+        lines = [
+            f"Latest Video Job #{j['id']} [{j['status']}] ({j['kind']})",
+            f"Payload: {str(j.get('payload', ''))[:160]}",
+            f"Duration target: {j.get('duration', '?')}s",
+            f"Updated: {j.get('updated_at', '')}",
+        ]
+        if j.get("qc_summary"):
+            lines.append(f"QC: {j['qc_summary']}")
+        if j.get("output_path"):
+            lines.append(f"Output: {j['output_path']}")
+        if j.get("workflow_url"):
+            lines.append(f"Workflow: {j['workflow_url']}")
+        if j.get("error"):
+            lines.append(f"Error: {j['error']}")
+        return "\n".join(lines)
+
+    def _video_queue(self) -> str:
+        jobs = list_video_jobs(self.company.memory, limit=10)
+        if not jobs:
+            return "Video queue is empty. Use /makevideo <topic> to start."
+        lines = ["Video queue (latest 10):"]
+        for j in reversed(jobs):
+            lines.append(
+                f"#{j['id']} [{j['status']}] {j['kind']} ({j.get('duration', '?')}s) — {str(j.get('payload', ''))[:70]}"
+            )
+        return "\n".join(lines)
+
+    def _video_settings(self, arg: str) -> str:
+        if not arg.strip():
+            cfg = load_video_settings(self.company.memory)
+            return (
+                "Video Studio settings\n"
+                f"voice: {cfg.voice}\n"
+                f"duration: {cfg.duration}s\n"
+                f"caption_style: {cfg.caption_style}\n"
+                f"visual_source: {cfg.visual_source}\n"
+                f"music_volume: {cfg.music_volume}\n\n"
+                "Change any setting with: /video_settings <key> <value>\n"
+                "Voices: en_US-ryan-medium, en_US-lessac-medium, en_GB-alba-medium\n"
+                "Caption styles: karaoke, bold, minimal"
+            )
+        parts = arg.split(None, 1)
+        if len(parts) < 2:
+            return "Usage: /video_settings <key> <value> (e.g. /video_settings duration 45)"
+        ok, msg, _cfg = update_video_setting(self.company.memory, parts[0], parts[1])
+        return msg if ok else f"Could not update setting: {msg}"
+
     def delete_webhook(self) -> bool:
-        """Remove any webhook so getUpdates polling works (a webhook makes getUpdates return 409)."""
         try:
             with httpx.Client(timeout=20) as client:
                 response = client.post(f"{self.api}/deleteWebhook", json={"drop_pending_updates": False})
@@ -165,11 +342,6 @@ class TelegramBot:
         return ok
 
     def poll_window(self, seconds: float, *, poll_timeout: int = 25) -> int:
-        """Long-poll for up to `seconds`, answering commands as they arrive.
-
-        Scheduled goals are left to the Workforce workflow so a long scheduled
-        run never delays replies to Telegram commands.
-        """
         offset = int(self.company.memory.kv_get("telegram:offset") or "0")
         deadline = time.monotonic() + max(0.0, seconds)
         handled = 0
@@ -207,6 +379,47 @@ class TelegramBot:
         with httpx.Client(timeout=30) as client:
             response = client.post(f"{self.api}/sendMessage", json=payload)
             response.raise_for_status()
+
+    def send_video(self, chat_id: int, video_path: Path, *, caption: str = "") -> dict[str, Any]:
+        """Upload and send an MP4 (<=50MB) via Telegram sendVideo."""
+        if not video_path.is_file():
+            raise FileNotFoundError(f"Video file not found: {video_path}")
+        size = video_path.stat().st_size
+        if size > 50 * 1024 * 1024:
+            raise ValueError(f"Video is {size / (1024 * 1024):.1f} MB (Telegram sendVideo limit is 50 MB).")
+        with video_path.open("rb") as fh, httpx.Client(timeout=180) as client:
+            response = client.post(
+                f"{self.api}/sendVideo",
+                data={
+                    "chat_id": str(chat_id),
+                    "caption": caption[:1024],
+                    "supports_streaming": "true",
+                },
+                files={"video": (video_path.name, fh, "video/mp4")},
+            )
+            response.raise_for_status()
+            return response.json()
+
+    def download_file(self, file_id: str, dest_path: Path) -> Path:
+        """Download a Telegram-uploaded file via getFile (subject to Telegram's 20 MB bot limit)."""
+        with httpx.Client(timeout=60) as client:
+            resp = client.get(f"{self.api}/getFile", params={"file_id": file_id})
+            resp.raise_for_status()
+            data = resp.json()
+            if not data.get("ok"):
+                raise RuntimeError(f"Telegram getFile failed: {data}")
+            file_path = data["result"]["file_path"]
+            file_size = int(data["result"].get("file_size") or 0)
+            if file_size > TELEGRAM_BOT_DOWNLOAD_LIMIT_BYTES:
+                raise ValueError("File exceeds Telegram's 20 MB bot download limit.")
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dl_url = f"https://api.telegram.org/file/bot{self.token}/{file_path}"
+            with client.stream("GET", dl_url) as stream:
+                stream.raise_for_status()
+                with dest_path.open("wb") as fh:
+                    for chunk in stream.iter_bytes(chunk_size=131072):
+                        fh.write(chunk)
+        return dest_path
 
     def _get_updates(self, offset: int, timeout: int) -> list[dict[str, Any]]:
         params = {"offset": offset, "timeout": timeout}

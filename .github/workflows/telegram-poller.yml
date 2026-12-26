@@ -2,10 +2,8 @@ name: Telegram poller
 
 # Keeps the Telegram control bot answering at $0 with no extra accounts.
 # Each run long-polls Telegram for about 5.5 hours and replies within seconds.
-# The schedule starts a new run every 3 hours; runs share one concurrency group,
-# so the next run waits and starts as soon as the current one ends.
-# GitHub can delay scheduled runs, and disables schedules after 60 days with no
-# repository activity. Use "Run workflow" to restart it by hand.
+# Video production commands (/makevideo, /clipvideo) dispatch render-video.yml
+# asynchronously so the poller stays fast and responsive.
 on:
   schedule:
     - cron: "23 */3 * * *"
@@ -18,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: telegram-poller
@@ -60,7 +59,10 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.TELEGRAM_ALLOWED_USER_IDS }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           AICO_LIVE_SEARCH: "1"
+          AICO_VIDEO_RENDER: "1"
           AICO_DB_PATH: data/aico.db
           MINUTES: ${{ inputs.minutes || '330' }}
         run: |

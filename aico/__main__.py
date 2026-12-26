@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from aico.config import load_settings
 from aico.demo import run_demo
@@ -14,6 +15,13 @@ from aico.orchestrator import Company
 from aico.scheduler import add_schedule, ensure_default_schedule, tick
 from aico.security import ValidationError, validate_goal
 from aico.telegram_bot import TelegramBot, poll_once, poll_window, run_polling
+from aico.video.jobs import (
+    enqueue_video_job,
+    list_video_jobs,
+    load_video_settings,
+    update_video_job,
+    update_video_setting,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     mem = sub.add_parser("memory", help="Search shared memory")
     mem.add_argument("query", nargs="*", default=[])
 
-    sub.add_parser("telegram", help="Long-poll Telegram (needs a always-on machine)")
+    sub.add_parser("telegram", help="Long-poll Telegram (needs an always-on machine)")
     sub.add_parser("poll-telegram", help="Process pending Telegram updates once")
     window = sub.add_parser("poll-window", help="Long-poll Telegram for a number of seconds (used by GitHub Actions)")
     window.add_argument("--seconds", type=float, default=300.0)
@@ -45,6 +53,32 @@ def main(argv: list[str] | None = None) -> int:
     sched.add_argument("name")
     sched.add_argument("interval_seconds", type=int)
     sched.add_argument("goal", nargs="+")
+
+    vmake = sub.add_parser("video-make", help="Pipeline A: Script-to-Video 1080x1920 MP4")
+    vmake.add_argument("topic", nargs="+", help="Topic or full script")
+    vmake.add_argument("--duration", type=int, default=0)
+    vmake.add_argument("--voice", default="")
+    vmake.add_argument("--caption-style", default="")
+    vmake.add_argument("--visual-source", default="")
+    vmake.add_argument("--output", default="")
+    vmake.add_argument("--job-id", type=int, default=0)
+    vmake.add_argument("--send-telegram", action="store_true")
+    vmake.add_argument("--chat-id", type=int, default=0)
+
+    vclip = sub.add_parser("video-clip", help="Pipeline B: Long-Video-to-Shorts vertical clipper")
+    vclip.add_argument("source", help="Local video path, direct URL, or telegram_file:<file_id>")
+    vclip.add_argument("--max-clips", type=int, default=2)
+    vclip.add_argument("--clip-len", type=float, default=28.0)
+    vclip.add_argument("--output-dir", default="")
+    vclip.add_argument("--job-id", type=int, default=0)
+    vclip.add_argument("--send-telegram", action="store_true")
+    vclip.add_argument("--chat-id", type=int, default=0)
+
+    sub.add_parser("video-status", help="Show latest video job status")
+    sub.add_parser("video-queue", help="List recent video jobs")
+    vset = sub.add_parser("video-settings", help="View or update video settings")
+    vset.add_argument("key", nargs="?", default="")
+    vset.add_argument("value", nargs="?", default="")
 
     args = parser.parse_args(argv)
     settings = load_settings()
@@ -106,6 +140,133 @@ def main(argv: list[str] | None = None) -> int:
             bot = TelegramBot(company)
             bot.handle_update(update)
             return 0
+        if args.command == "video-status":
+            memory = MemoryStore(settings.db_path)
+            jobs = list_video_jobs(memory, limit=1)
+            print(json.dumps(jobs[-1] if jobs else {}, indent=2))
+            return 0
+        if args.command == "video-queue":
+            memory = MemoryStore(settings.db_path)
+            print(json.dumps(list_video_jobs(memory, limit=10), indent=2))
+            return 0
+        if args.command == "video-settings":
+            memory = MemoryStore(settings.db_path)
+            if args.key and args.value:
+                ok, msg, cfg = update_video_setting(memory, args.key, args.value)
+                print(msg)
+                return 0 if ok else 2
+            print(json.dumps(load_video_settings(memory).to_dict(), indent=2))
+            return 0
+        if args.command == "video-make":
+            from aico.video.render import render_script_to_video
+
+            company = Company(settings)
+            cfg = load_video_settings(company.memory)
+            if args.duration:
+                cfg.duration = max(15, min(90, args.duration))
+            if args.voice:
+                cfg.voice = args.voice
+            if args.caption_style:
+                cfg.caption_style = args.caption_style
+            if args.visual_source:
+                cfg.visual_source = args.visual_source
+            topic = " ".join(args.topic).strip()
+            job_id = args.job_id
+            if not job_id:
+                job = enqueue_video_job(company.memory, kind="makevideo", payload=topic, duration=cfg.duration, chat_id=args.chat_id or None)
+                job_id = job["id"]
+            out_mp4 = Path(args.output) if args.output else settings.content_dir / "videos" / f"job-{job_id}.mp4"
+            update_video_job(company.memory, job_id, status="rendering")
+            res = render_script_to_video(topic, out_mp4, llm=company.llm, settings=cfg)
+            update_video_job(
+                company.memory,
+                job_id,
+                status="done" if res.ok else "failed",
+                output_path=str(res.output_path or ""),
+                qc_summary=res.qc.summary_line(),
+                error=res.error,
+            )
+            print(json.dumps({
+                "ok": res.ok,
+                "job_id": job_id,
+                "title": res.script_title,
+                "output_path": str(res.output_path or ""),
+                "attempts": res.attempts,
+                "scenes": res.scenes,
+                "qc": res.qc.summary_line(),
+                "metrics": res.qc.metrics,
+                "credits": res.credits,
+                "error": res.error,
+            }, indent=2))
+            if args.send_telegram and settings.telegram_configured:
+                bot = TelegramBot(company)
+                target_chat = args.chat_id or settings.telegram_allowed_user_ids[0]
+                if res.ok and res.output_path:
+                    bot.send_video(
+                        target_chat,
+                        res.output_path,
+                        caption=f"Zyber Studio — {res.script_title}\n{res.qc.summary_line()}\nNot published to YouTube (awaiting your approval).",
+                    )
+                else:
+                    bot.send(target_chat, f"Video Job #{job_id} failed QC: {res.error}")
+            return 0 if res.ok else 1
+        if args.command == "video-clip":
+            from aico.video.clipper import render_long_to_shorts
+
+            company = Company(settings)
+            cfg = load_video_settings(company.memory)
+            src = args.source.strip()
+            job_id = args.job_id
+            if not job_id:
+                job = enqueue_video_job(company.memory, kind="clipvideo", payload=src, duration=cfg.duration, chat_id=args.chat_id or None)
+                job_id = job["id"]
+            out_dir = Path(args.output_dir) if args.output_dir else settings.content_dir / "clips" / f"job-{job_id}"
+            update_video_job(company.memory, job_id, status="rendering")
+
+            if src.startswith("telegram_file:") and settings.telegram_configured:
+                bot = TelegramBot(company)
+                file_id = src.split(":", 1)[1]
+                src = str(bot.download_file(file_id, out_dir / "uploaded_source.mp4"))
+
+            results = render_long_to_shorts(
+                src,
+                out_dir,
+                llm=company.llm,
+                settings=cfg,
+                max_clips=args.max_clips,
+                clip_len=args.clip_len,
+            )
+            passed = [r for r in results if r.ok and r.output_path]
+            update_video_job(
+                company.memory,
+                job_id,
+                status="done" if passed else "failed",
+                output_path=", ".join(str(r.output_path) for r in passed),
+                qc_summary=" | ".join(r.qc.summary_line() for r in results),
+            )
+            print(json.dumps([
+                {
+                    "ok": r.ok,
+                    "title": r.script_title,
+                    "output_path": str(r.output_path or ""),
+                    "qc": r.qc.summary_line(),
+                    "metrics": r.qc.metrics,
+                }
+                for r in results
+            ], indent=2))
+            if args.send_telegram and settings.telegram_configured:
+                bot = TelegramBot(company)
+                target_chat = args.chat_id or settings.telegram_allowed_user_ids[0]
+                for r in passed:
+                    assert r.output_path is not None
+                    bot.send_video(
+                        target_chat,
+                        r.output_path,
+                        caption=f"Clip: {r.script_title}\n{r.qc.summary_line()}",
+                    )
+                if not passed:
+                    bot.send(target_chat, f"Clip Job #{job_id} produced no QC-passing clips.")
+            return 0 if passed else 1
     except ValidationError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

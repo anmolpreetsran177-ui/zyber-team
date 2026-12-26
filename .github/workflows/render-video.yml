@@ -1,0 +1,96 @@
+name: Render video
+
+# Free ($0) CPU video rendering on GitHub Actions ubuntu-latest (4 vCPU, 16 GB RAM).
+# Triggered automatically by /makevideo or /clipvideo from Telegram, or manually via workflow_dispatch.
+# Sends the finished 1080x1920 MP4 to Telegram (<=50 MB) and uploads it as a downloadable Artifact.
+# Never commits MP4 files to git and never publishes to YouTube.
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Video job ID (optional)
+        required: false
+        default: "0"
+      kind:
+        description: Pipeline kind (makevideo or clipvideo)
+        required: false
+        default: "makevideo"
+      payload:
+        description: Topic, script, or video URL
+        required: true
+      duration:
+        description: Target duration in seconds (15-90)
+        required: false
+        default: "40"
+      voice:
+        description: Piper voice model
+        required: false
+        default: "en_US-ryan-medium"
+      caption_style:
+        description: Caption style (karaoke, bold, minimal)
+        required: false
+        default: "karaoke"
+      chat_id:
+        description: Telegram chat ID to deliver MP4 to (optional)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements.txt
+            requirements-video.txt
+      - name: Install system video tools (FFmpeg + DejaVu/Liberation fonts)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-liberation
+      - name: Restore AI voice & Whisper model cache
+        uses: actions/cache@v4
+        with:
+          path: data/models
+          key: aico-video-models-v1-${{ inputs.voice || 'en_US-ryan-medium' }}
+          restore-keys: |
+            aico-video-models-v1-
+      - name: Install Python dependencies
+        run: |
+          pip install -r requirements.txt -r requirements-video.txt
+          pip install -e .
+      - name: Render & QC video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.TELEGRAM_ALLOWED_USER_IDS }}
+          AICO_DB_PATH: data/render.db
+          JOB_ID: ${{ inputs.job_id || '0' }}
+          KIND: ${{ inputs.kind || 'makevideo' }}
+          PAYLOAD: ${{ inputs.payload }}
+          DURATION: ${{ inputs.duration || '40' }}
+          VOICE: ${{ inputs.voice || 'en_US-ryan-medium' }}
+          CAPTION_STYLE: ${{ inputs.caption_style || 'karaoke' }}
+          CHAT_ID: ${{ inputs.chat_id || '0' }}
+        run: |
+          mkdir -p out_videos
+          if [ "$KIND" = "clipvideo" ]; then
+            python -m aico video-clip "$PAYLOAD"               --output-dir out_videos               --job-id "$JOB_ID"               --chat-id "$CHAT_ID"               --send-telegram
+          else
+            python -m aico video-make "$PAYLOAD"               --duration "$DURATION"               --voice "$VOICE"               --caption-style "$CAPTION_STYLE"               --output "out_videos/zyber-short-${JOB_ID}.mp4"               --job-id "$JOB_ID"               --chat-id "$CHAT_ID"               --send-telegram
+          fi
+      - name: Upload rendered MP4 artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zyber-video-job-${{ inputs.job_id || github.run_id }}
+          path: out_videos/*.mp4
+          if-no-files-found: ignore
+          retention-days: 14
