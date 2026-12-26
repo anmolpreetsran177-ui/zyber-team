@@ -67,6 +67,28 @@ class QualityAgent(Agent):
         return AgentResult(ok=verdict["verdict"] == "pass", summary=body, data=verdict)
 
 
+_NEGATIONS = ("no", "not", "never", "avoid", "without", "don't", "do not", "cannot", "can't", "nor")
+
+
+def _has_unnegated_claim(lowered: str, claim: str) -> bool:
+    """True if the claim appears as a promise, not inside a warning like 'avoid guaranteed revenue'."""
+    start = 0
+    while True:
+        idx = lowered.find(claim, start)
+        if idx < 0:
+            return False
+        window = lowered[max(0, idx - 60) : idx]
+        # Only look at the current sentence/clause.
+        for sep in (".", "\n", ";", ":"):
+            cut = window.rfind(sep)
+            if cut >= 0:
+                window = window[cut + 1 :]
+        words = re.findall(r"[a-z']+", window)
+        if not any(neg in words or neg in window for neg in _NEGATIONS):
+            return True
+        start = idx + len(claim)
+
+
 def review_output(goal: str, output: str) -> dict:
     issues: list[str] = []
     retry_assignee = None
@@ -78,7 +100,7 @@ def review_output(goal: str, output: str) -> dict:
         retry_assignee = retry_assignee or "research"
 
     for claim in BANNED_CLAIMS:
-        if claim in lowered:
+        if _has_unnegated_claim(lowered, claim):
             issues.append(f"Banned claim: '{claim}'.")
             retry_assignee = retry_assignee or _guess_assignee(text, claim)
 
@@ -97,6 +119,21 @@ def review_output(goal: str, output: str) -> dict:
     if "no relevant live sources found" in lowered or "search sources used: none" in lowered:
         issues.append("Sources: live search found no relevant sources.")
         retry_assignee = retry_assignee or "research"
+
+    from aico.prospecting import is_prospect_goal, requested_count
+
+    if is_prospect_goal(goal):
+        want = requested_count(goal)
+        section = lowered.split("verified prospects (from public search results):", 1)
+        urls = set(re.findall(r"https?://[^\s)]+", section[1])) if len(section) == 2 else set()
+        if len(section) < 2 or len(urls) < want:
+            issues.append(
+                f"Prospects: goal asks for {want} real named prospects, but research verified {len(urls)}."
+            )
+            retry_assignee = "research"
+        if "[sales" in lowered and "not sent" not in lowered:
+            issues.append("Sales drafts must say they were not sent.")
+            retry_assignee = retry_assignee or "sales"
 
     score = max(0, 100 - 20 * len(issues))
     verdict = "pass" if not issues else "fail"

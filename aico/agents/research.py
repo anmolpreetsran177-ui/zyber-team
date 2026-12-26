@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 from aico.agents.base import Agent
+from aico.prospecting import gather_prospects, is_prospect_goal, prospects_block, requested_count
 from aico.agents.context import parent_goal
 from aico.models import AgentResult, Source, Task
 from aico.tools.research import ResearchTools
@@ -24,6 +27,8 @@ class ResearchAgent(Agent):
         goal = parent_goal(self.memory, task)
         # Search with the user goal: the Manager paraphrase can drift (e.g. "high-CPM topics").
         query = goal.strip() or task.description
+        if is_prospect_goal(query):
+            return self._prospects(task, query)
         sources = self.tools.enrich(self.tools.gather(query), query=query)
         note_fn = getattr(self.tools, "grounded_note", None)
         grounded = note_fn(query) if callable(note_fn) else ""
@@ -46,6 +51,37 @@ class ResearchAgent(Agent):
             summary=summary,
             data={"sources": [s.url for s in citable], "origins": origins},
         )
+
+    def _prospects(self, task: Task, goal: str) -> AgentResult:
+        goal_id = task.parent_id or task.id
+        broaden = (task.retries or 0) > 0 or "quality requested a retry" in (task.error or "")
+        prospects = gather_prospects(goal, self.memory, goal_id, timeout=self.tools.timeout, broaden=broaden)
+        want = requested_count(goal)
+        block = prospects_block(prospects)
+        if prospects:
+            summary = self.ask(
+                "TASK: PROSPECT_LIST\n"
+                f"GOAL: {goal}\n"
+                f"REAL PROSPECTS FOUND BY PUBLIC SEARCH ({len(prospects)} of {want} requested):\n{block}\n"
+                "For each prospect, write one short line: number. name — url — why short-form video editing "
+                "(Shorts/Reels) could help them, based only on the details given. Do not add, rename, or invent "
+                "any prospect, URL, or contact detail. If fewer than requested were found, say so."
+            )
+            # Always append the verified list so names and URLs are exactly as found.
+            summary = summary.strip() + "\n\nVerified prospects (from public search results):\n" + block
+        else:
+            summary = (
+                "No real named prospects were found by public search for this goal. "
+                "No names or URLs are reported, because inventing them is not allowed."
+            )
+        self.memory.kv_set(f"prospects:{goal_id}", json.dumps([p.to_dict() for p in prospects]))
+        self.memory.kv_set(
+            f"research:{task.id}:sources",
+            [{"title": p.name, "url": p.url, "origin": p.kind} for p in prospects],
+        )
+        self.memory.kv_set("latest_research", summary)
+        self.bus.complete(task.id, self.role, summary, notify="manager")
+        return AgentResult(ok=bool(prospects), summary=summary, data={"prospects": [p.url for p in prospects]})
 
 
 def _prompt(goal: str, sources: list[Source], grounded: str = "") -> str:

@@ -23,8 +23,11 @@ class BusinessAgent(Agent):
             f"GOAL: {goal}\n"
             "CONTEXT:\n"
             f"{context or 'No earlier bot output was available.'}\n"
-            "Return: 3 ideas, a recommended offer, audience, first 7-day steps, and risks. "
-            "Do not claim guaranteed revenue."
+            "If the context lists named prospects (businesses, creators, podcasts), evaluate those "
+            "specific prospects: for each, their likely short-form video need and how an editing service "
+            "could help, in one line each, then a short overall summary and a suggested offer. "
+            "Otherwise return: 3 ideas, a recommended offer, audience, first 7-day steps, and risks. "
+            "Do not invent prospect names. Do not claim guaranteed revenue."
         )
         self.memory.kv_set("latest_business", summary)
         self.bus.complete(task.id, self.role, summary, notify="manager")

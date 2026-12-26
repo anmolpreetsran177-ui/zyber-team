@@ -34,6 +34,27 @@ Only allowlisted Telegram user IDs can use this bot.
 """
 
 
+TELEGRAM_LIMIT = 4000
+
+
+def split_message(text: str, limit: int = TELEGRAM_LIMIT) -> list[str]:
+    """Split a long reply into Telegram-sized parts, preferably at line breaks."""
+    text = text or ""
+    if len(text) <= limit:
+        return [text]
+    parts: list[str] = []
+    while len(text) > limit:
+        cut = text.rfind("\n", 0, limit)
+        if cut < limit // 2:
+            cut = limit
+        parts.append(text[:cut].rstrip())
+        text = text[cut:].lstrip("\n")
+    if text:
+        parts.append(text)
+    total = len(parts)
+    return [f"({i}/{total})\n{part}" for i, part in enumerate(parts, start=1)]
+
+
 class TelegramBot:
     def __init__(self, company: Company) -> None:
         self.company = company
@@ -88,7 +109,8 @@ class TelegramBot:
         except Exception as exc:  # noqa: BLE001
             log.exception("telegram command failed: %s", exc)
             reply = f"Command failed: {exc}"
-        self.send(chat_id, reply)
+        for part in split_message(reply or ""):
+            self.send(chat_id, part)
         return reply
 
     def dispatch(self, text: str) -> str:
@@ -121,7 +143,10 @@ class TelegramBot:
             except ValidationError as exc:
                 return f"Invalid goal: {exc}"
             report = self.company.run_goal(cleaned, created_by="telegram")
-            return f"Goal #{report.goal_task.id} finished.\n\n{report.summary[:3500]}"
+            summary = report.summary.strip()
+            if summary.startswith(f"Final report — Goal #{report.goal_task.id}"):
+                return summary
+            return f"Goal #{report.goal_task.id} finished.\n\n{summary}"
         if not raw.startswith("/"):
             # Plain message: treat it as a goal so the owner can just write normally.
             return self.dispatch("/goal " + raw)
@@ -178,7 +203,7 @@ class TelegramBot:
         return handled
 
     def send(self, chat_id: int, text: str) -> None:
-        payload = {"chat_id": chat_id, "text": text[:4000]}
+        payload = {"chat_id": chat_id, "text": text[:4096]}
         with httpx.Client(timeout=30) as client:
             response = client.post(f"{self.api}/sendMessage", json=payload)
             response.raise_for_status()

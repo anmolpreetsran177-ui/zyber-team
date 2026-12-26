@@ -13,6 +13,7 @@ from aico.llm.factory import build_llm
 from aico.logutil import get_logger, setup_logging
 from aico.memory import MemoryStore
 from aico.models import Message, Task
+from aico.prospecting import build_final_report, is_prospect_goal
 from aico.retry import RetryError
 from aico.security import validate_goal
 from aico.tools.research import ResearchTools
@@ -61,12 +62,21 @@ class Company:
         assert isinstance(self.manager, ManagerAgent)
         self.manager.handle(parent)
         self._run_specialists(parent)
-        self._run_quality_gate(parent)
+        retries = self._run_quality_gate(parent)
         review = self.manager.review(parent)
+        summary = review.summary
+        if is_prospect_goal(cleaned):
+            children = self.memory.child_tasks(parent.id)
+            summary = build_final_report(self.memory, parent, children, retries=retries)
+            self.memory.kv_set(f"report:{parent.id}", summary)
+            self.memory.kv_set("latest_report", summary)
+            self.memory.add_message(
+                from_agent="manager", to_agent="human", task_id=parent.id, kind="report", body=summary
+            )
         refreshed = self.memory.get_task(parent.id) or parent
         return RunReport(
             goal_task=refreshed,
-            summary=review.summary,
+            summary=summary,
             messages=self.memory.list_messages(limit=300, task_id=None),
             children=self.memory.child_tasks(parent.id),
         )
@@ -77,36 +87,42 @@ class Company:
                 continue
             self._run_child(child)
 
-    def _run_quality_gate(self, parent: Task) -> None:
+    def _run_quality_gate(self, parent: Task, max_rounds: int = 2) -> int:
         quality_tasks = [child for child in self.memory.child_tasks(parent.id) if child.assignee == "quality"]
         if not quality_tasks:
             return
         quality_task = quality_tasks[-1]
         self._run_child(quality_task)
-        quality_task = self.memory.get_task(quality_task.id) or quality_task
-        verdict = parse_quality_result(quality_task.result or "")
-        if verdict["verdict"] == "pass":
-            return
-        retry_role = verdict.get("retry_assignee")
-        if not retry_role or retry_role == "quality":
-            return
-        target = next(
-            (child for child in self.memory.child_tasks(parent.id) if child.assignee == retry_role),
-            None,
-        )
-        if target is None:
-            return
-        self.memory.add_message(
-            from_agent="quality",
-            to_agent=retry_role,
-            task_id=target.id,
-            kind="retry",
-            body=f"Quality sent task {target.id} back to {retry_role}.",
-        )
-        self.memory.update_task(target.id, status="assigned", error="quality requested a retry")
-        self._run_child(target)
-        self.memory.update_task(quality_task.id, status="assigned")
-        self._run_child(quality_task)
+        rounds = 0
+        while rounds < max_rounds:
+            quality_task = self.memory.get_task(quality_task.id) or quality_task
+            verdict = parse_quality_result(quality_task.result or "")
+            if verdict["verdict"] == "pass":
+                break
+            retry_role = verdict.get("retry_assignee")
+            if not retry_role or retry_role == "quality":
+                break
+            children = self.memory.child_tasks(parent.id)
+            target = next((child for child in children if child.assignee == retry_role), None)
+            if target is None:
+                break
+            rounds += 1
+            self.memory.add_message(
+                from_agent="quality",
+                to_agent=retry_role,
+                task_id=target.id,
+                kind="retry",
+                body=f"Quality sent task {target.id} back to {retry_role} (retry round {rounds}).",
+            )
+            # Re-run the failed bot and every specialist that depends on its output.
+            order = [c for c in children if c.assignee != "quality"]
+            start = next(i for i, c in enumerate(order) if c.id == target.id)
+            for child in order[start:]:
+                self.memory.update_task(child.id, status="assigned", error="quality requested a retry")
+                self._run_child(child)
+            self.memory.update_task(quality_task.id, status="assigned")
+            self._run_child(quality_task)
+        return rounds
 
     def _run_child(self, child: Task) -> None:
         attempts = max(1, self.settings.max_retries)

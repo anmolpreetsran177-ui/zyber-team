@@ -20,7 +20,7 @@ _KEYWORDS: dict[str, tuple[str, ...]] = {
     "marketing": ("marketing", "campaign", "calendar", "posting"),
     "sales": ("sales", "customer", "lead", "outreach", "prospect", "client"),
     "automation": ("automate", "automation", "schedule", "recurring", "workflow", "every day", "every week"),
-    "finance": ("finance", "expense", "income", "budget", "revenue", "ledger", "spend"),
+    "finance": ("finance", "expense", "income", "budget", "revenue", "ledger"),
 }
 
 
