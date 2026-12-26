@@ -18,6 +18,7 @@ log = get_logger("aico.telegram")
 HELP_TEXT = """Zyber Team control bot
 
 /goal <text> — give the Manager a goal
+(or just type your goal as a normal message)
 /tasks — list recent tasks
 /status — company status
 /memory [query] — show or search shared memory
@@ -121,6 +122,9 @@ class TelegramBot:
                 return f"Invalid goal: {exc}"
             report = self.company.run_goal(cleaned, created_by="telegram")
             return f"Goal #{report.goal_task.id} finished.\n\n{report.summary[:3500]}"
+        if not raw.startswith("/"):
+            # Plain message: treat it as a goal so the owner can just write normally.
+            return self.dispatch("/goal " + raw)
         return "Unknown command. Send /help."
 
     def delete_webhook(self) -> bool:
