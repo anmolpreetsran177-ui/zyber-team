@@ -79,6 +79,23 @@ tests/                 pytest
 `/goal`, `/tasks`, `/status`, `/memory`, `/schedule`, `/expense`, `/income`, `/finance`, `/help`.
 
 The bot answers only user IDs listed in `TELEGRAM_ALLOWED_USER_IDS`.
+
+### How the Telegram bot is hosted ($0, no extra accounts)
+
+The **Telegram poller** workflow (`.github/workflows/telegram-poller.yml`) runs on GitHub Actions.
+Each run long-polls Telegram (`getUpdates`) for about 5.5 hours and answers commands within seconds.
+A schedule starts a new run every 3 hours; runs share one concurrency group, so the next run waits
+and starts when the current one ends. At startup each run calls `deleteWebhook`, because a webhook
+would make `getUpdates` fail with HTTP 409. After handling updates, the poller confirms them with
+Telegram so they are not answered twice. The shared memory database is passed between runs with the
+Actions cache. The Workforce workflow no longer polls Telegram; it only runs scheduled goals.
+
+Limits: GitHub can delay scheduled runs, which can leave a gap between poller runs, and scheduled
+workflows are disabled after 60 days without repository activity. If the bot stops answering, open
+**Actions → Telegram poller → Run workflow**.
+
+Telegram only lets a bot message a user after that user has opened the bot and pressed **Start**.
+
 Sales drafts are never sent automatically.
 
 ## Limits
@@ -87,7 +104,7 @@ Sales drafts are never sent automatically.
 - Mock mode does not produce real model reasoning. Live search with mock summarization quotes retrieved titles and snippets.
 - DuckDuckGo can return a bot-check page from some networks. Wikipedia and Google News are fallbacks.
 - Research briefs, scripts, and strategies are starting points. They are not financial, legal, or business advice, and they do not guarantee income.
-- GitHub Actions plus a Cloudflare Worker can wake the team without a PC, with delay. That path is not a true always-on process. See `docs/ARCHITECTURE.md`.
+- The Telegram poller runs in long GitHub Actions jobs, not on an always-on server. Gaps are possible when GitHub delays a scheduled run. The optional Cloudflare Worker relay is not used.
 - Content is drafted, not published. Sales messages are drafted, not sent. Finance records only numbers the owner enters.
 
 ## Docs

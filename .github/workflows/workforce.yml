@@ -74,11 +74,9 @@ jobs:
           AICO_LIVE_SEARCH: "1"
           AICO_DB_PATH: data/aico.db
         run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_ALLOWED_USER_IDS" ]; then
-            python -m aico poll-telegram
-          else
-            echo "Telegram secrets are not set; polling skipped."
-          fi
+          # Telegram is handled by the long-running "Telegram poller" workflow.
+          # Polling here as well would compete with it (HTTP 409) or answer twice.
+          echo "Telegram polling is handled by the Telegram poller workflow."
           python -m aico schedule-tick
       - name: Save shared memory artifact
         if: always()

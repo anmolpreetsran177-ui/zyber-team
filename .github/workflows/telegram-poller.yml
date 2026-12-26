@@ -1,0 +1,76 @@
+name: Telegram poller
+
+# Keeps the Telegram control bot answering at $0 with no extra accounts.
+# Each run long-polls Telegram for about 5.5 hours and replies within seconds.
+# The schedule starts a new run every 3 hours; runs share one concurrency group,
+# so the next run waits and starts as soon as the current one ends.
+# GitHub can delay scheduled runs, and disables schedules after 60 days with no
+# repository activity. Use "Run workflow" to restart it by hand.
+on:
+  schedule:
+    - cron: "23 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes to keep polling in this run (max 340)
+        required: false
+        default: "330"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-poller
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore shared memory
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: aico-state-${{ github.run_id }}
+          restore-keys: |
+            aico-state-
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Check Telegram secrets
+        id: secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.TELEGRAM_ALLOWED_USER_IDS }}
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_ALLOWED_USER_IDS" ]; then
+            echo "Telegram secrets are not set; nothing to poll."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Telegram secrets are set."
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Long-poll Telegram and answer commands
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.TELEGRAM_ALLOWED_USER_IDS }}
+          AICO_LIVE_SEARCH: "1"
+          AICO_DB_PATH: data/aico.db
+          MINUTES: ${{ inputs.minutes || '330' }}
+        run: |
+          python -c "from aico.config import load_settings as s; c=s(); print('provider', c.llm_provider, 'model', c.llm_model, 'allowed users', len(c.telegram_allowed_user_ids))"
+          SECONDS_TO_RUN=$(( MINUTES * 60 ))
+          if [ "$SECONDS_TO_RUN" -gt 20400 ]; then SECONDS_TO_RUN=20400; fi
+          python -m aico poll-window --seconds "$SECONDS_TO_RUN"
+      - name: Save shared memory
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: aico-state-${{ github.run_id }}

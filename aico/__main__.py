@@ -13,7 +13,7 @@ from aico.memory import MemoryStore
 from aico.orchestrator import Company
 from aico.scheduler import add_schedule, ensure_default_schedule, tick
 from aico.security import ValidationError, validate_goal
-from aico.telegram_bot import TelegramBot, poll_once, run_polling
+from aico.telegram_bot import TelegramBot, poll_once, poll_window, run_polling
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("telegram", help="Long-poll Telegram (needs a always-on machine)")
     sub.add_parser("poll-telegram", help="Process pending Telegram updates once")
+    window = sub.add_parser("poll-window", help="Long-poll Telegram for a number of seconds (used by GitHub Actions)")
+    window.add_argument("--seconds", type=float, default=300.0)
     sub.add_parser("schedule-tick", help="Run due scheduled goals")
 
     handle = sub.add_parser("handle-update", help="Handle one Telegram update JSON from stdin or --json")
@@ -78,6 +80,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "telegram":
             run_polling(Company(settings))
+            return 0
+        if args.command == "poll-window":
+            handled = poll_window(args.seconds, Company(settings))
+            print(f"handled: {handled}")
             return 0
         if args.command == "poll-telegram":
             poll_once(Company(settings))

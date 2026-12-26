@@ -118,3 +118,45 @@ def test_worker_and_workflow_dispatch_contract() -> None:
     assert "update_json" in worker_js
     assert "update_json:" in workflow_yml
     assert "inputs.update_json" in workflow_yml
+
+
+def test_poll_window_handles_updates_and_confirms_offset(company, monkeypatch) -> None:
+    bot = TelegramBot(company)
+    batches = [
+        [{"update_id": 40, "message": {"chat": {"id": 9}, "from": {"id": 42}, "text": "/help"}}],
+    ]
+    calls: list[int] = []
+
+    def fake_get_updates(offset: int, timeout: int):
+        calls.append(offset)
+        return batches.pop(0) if batches else []
+
+    sent: list[str] = []
+    monkeypatch.setattr(bot, "_get_updates", fake_get_updates)
+    monkeypatch.setattr(bot, "send", lambda chat_id, text: sent.append(text))
+    handled = bot.poll_window(0.3, poll_timeout=0)
+    assert handled == 1
+    assert sent and "/goal" in sent[0]
+    assert company.memory.kv_get("telegram:offset") == "41"
+    assert calls[-1] == 41  # confirmation call with the new offset
+
+
+def test_poll_window_ignores_other_users(company, monkeypatch) -> None:
+    bot = TelegramBot(company)
+    batches = [[{"update_id": 7, "message": {"chat": {"id": 5}, "from": {"id": 12345}, "text": "/status"}}]]
+    monkeypatch.setattr(bot, "_get_updates", lambda offset, timeout: batches.pop(0) if batches else [])
+    sent: list[str] = []
+    monkeypatch.setattr(bot, "send", lambda chat_id, text: sent.append(text))
+    bot.poll_window(0.2, poll_timeout=0)
+    assert sent == ["Access denied. This bot only answers its owner."]
+
+
+def test_poller_workflow_exists_and_workforce_does_not_double_poll() -> None:
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    poller = (root / ".github/workflows/telegram-poller.yml").read_text(encoding="utf-8")
+    workforce = (root / ".github/workflows/workforce.yml").read_text(encoding="utf-8")
+    assert "poll-window" in poller
+    assert "group: telegram-poller" in poller
+    assert "python -m aico poll-telegram" not in workforce

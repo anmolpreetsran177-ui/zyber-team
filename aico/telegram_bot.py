@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import httpx
@@ -59,6 +60,13 @@ class TelegramBot:
             self.handle_update(update)
             offset = max(offset, int(update.get("update_id", 0)) + 1)
         self.company.memory.kv_set("telegram:offset", str(offset))
+        if updates:
+            # Confirm processed updates on Telegram's side so a later run that lost
+            # its saved offset does not receive and answer them a second time.
+            try:
+                self._get_updates(offset, timeout=0)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("telegram offset confirm failed: %s", type(exc).__name__)
         return offset
 
     def handle_update(self, update: dict[str, Any]) -> str | None:
@@ -114,6 +122,56 @@ class TelegramBot:
             report = self.company.run_goal(cleaned, created_by="telegram")
             return f"Goal #{report.goal_task.id} finished.\n\n{report.summary[:3500]}"
         return "Unknown command. Send /help."
+
+    def delete_webhook(self) -> bool:
+        """Remove any webhook so getUpdates polling works (a webhook makes getUpdates return 409)."""
+        try:
+            with httpx.Client(timeout=20) as client:
+                response = client.post(f"{self.api}/deleteWebhook", json={"drop_pending_updates": False})
+            ok = response.status_code == 200 and bool(response.json().get("ok"))
+        except httpx.HTTPError as exc:
+            log.warning("deleteWebhook failed: %s", type(exc).__name__)
+            return False
+        log.info("deleteWebhook ok=%s", ok)
+        return ok
+
+    def poll_window(self, seconds: float, *, poll_timeout: int = 25) -> int:
+        """Long-poll for up to `seconds`, answering commands as they arrive.
+
+        Scheduled goals are left to the Workforce workflow so a long scheduled
+        run never delays replies to Telegram commands.
+        """
+        offset = int(self.company.memory.kv_get("telegram:offset") or "0")
+        deadline = time.monotonic() + max(0.0, seconds)
+        handled = 0
+        log.info("telegram poll window started for %s seconds (offset %s)", int(seconds), offset)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            timeout = int(max(0, min(poll_timeout, remaining)))
+            try:
+                before = offset
+                updates = self._get_updates(offset, timeout=timeout)
+                for update in updates:
+                    self.handle_update(update)
+                    handled += 1
+                    offset = max(offset, int(update.get("update_id", 0)) + 1)
+                if updates:
+                    self.company.memory.kv_set("telegram:offset", str(offset))
+                    try:
+                        self._get_updates(offset, timeout=0)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("telegram offset confirm failed: %s", type(exc).__name__)
+                    log.info("handled %s telegram update(s); offset %s -> %s", len(updates), before, offset)
+            except httpx.HTTPError as exc:
+                log.warning("telegram poll error: %s", type(exc).__name__)
+                time.sleep(5)
+            except RuntimeError as exc:
+                log.warning("telegram poll error: %s", str(exc).replace(self.token, "***"))
+                time.sleep(5)
+        log.info("telegram poll window finished; handled %s update(s)", handled)
+        return handled
 
     def send(self, chat_id: int, text: str) -> None:
         payload = {"chat_id": chat_id, "text": text[:4000]}
@@ -218,6 +276,13 @@ def run_polling(company: Company | None = None) -> None:
     company = company or Company()
     bot = TelegramBot(company)
     bot.poll_forever()
+
+
+def poll_window(seconds: float, company: Company | None = None) -> int:
+    company = company or Company()
+    bot = TelegramBot(company)
+    bot.delete_webhook()
+    return bot.poll_window(seconds)
 
 
 def poll_once(company: Company | None = None) -> int:

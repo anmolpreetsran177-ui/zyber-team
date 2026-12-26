@@ -80,6 +80,13 @@ Scheduled workflows on a public repo turn off after 60 days with no repository a
 
 ## 5. Free 24/7 control path
 
+**Current setup (26 Dec 2026): the "Telegram poller" workflow.** It needs only GitHub and Telegram.
+Each run long-polls Telegram for about 5.5 hours and replies within seconds. A schedule starts a new
+run every 3 hours, and the next run waits for the current one to finish. To start or restart it from
+the iPhone: GitHub app or Safari → repository → **Actions** → **Telegram poller** → **Run workflow**.
+The Cloudflare Worker below is optional and is not used by the current setup.
+
+
 There is no free always-on Python server in this design. The closest $0 option is:
 
 **Cloudflare Worker webhook → GitHub Actions run → Telegram reply.**
@@ -130,7 +137,7 @@ If the second message never arrives, open the GitHub **Actions** tab and read th
 
 ### 5d. Backup if you skip Cloudflare
 
-The Workforce workflow also runs on a cron about every 15 minutes. Each run calls `poll-telegram` and `schedule-tick`. Replies can take up to that interval, and GitHub may delay scheduled jobs. This backup works with only GitHub and Telegram.
+The Workforce workflow runs on a cron about every 15 minutes and runs `schedule-tick` for scheduled goals. It no longer polls Telegram, because the Telegram poller does that. Replies can take up to that interval, and GitHub may delay scheduled jobs. This backup works with only GitHub and Telegram.
 
 Once a Cloudflare webhook is active, the scheduled `Workforce` job automatically skips `getUpdates` (HTTP 409) and still runs `schedule-tick` for your daily goals. If you later run long polling on a PC, delete the webhook first:
 
