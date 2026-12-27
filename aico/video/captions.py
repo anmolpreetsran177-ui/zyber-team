@@ -137,7 +137,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if title.strip():
         clean_title = _ass_escape(title.strip().upper()[:48])
         events.append(
-            f"Dialogue: 1,0:00:00.10,0:00:02.60,TitleCard,,0,0,0,,{{\fad(200,400)}}{clean_title}"
+            f"Dialogue: 1,0:00:00.10,0:00:02.60,TitleCard,,0,0,0,,{{\\fad(200,400)}}{clean_title}"
         )
 
     # Group words into crisp 3-word chunks for fast vertical readability

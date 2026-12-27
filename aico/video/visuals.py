@@ -4,21 +4,164 @@ from __future__ import annotations
 
 import hashlib
 import io
-import math
+import re
 import time
 import urllib.parse
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 import numpy as np
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageOps
 
 from aico.logutil import get_logger
 from aico.video.models import Scene
 
 log = get_logger("aico.video.visuals")
 
-ALLOWED_WIKIMEDIA_LICENSES = ("public domain", "cc0", "cc by", "cc-by")
+WIKIMEDIA_USER_AGENT = "ZyberVideoStudio/2.0 (https://github.com/anmolpreetsran177-ui/zyber-team)"
+ALLOWED_WIKIMEDIA_LICENSES = ("public domain", "cc0", "cc by", "cc-by", "pd")
+
+_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "over", "under", "about",
+    "after", "before", "their", "there", "where", "when", "what", "which", "while", "whose",
+    "were", "been", "have", "had", "has", "was", "are", "not", "but", "out", "off", "all",
+    "one", "two", "three", "four", "five", "single", "only", "never", "ever", "more", "most",
+    "very", "just", "still", "then", "than", "them", "they", "his", "her", "him", "she",
+    "man", "men", "woman", "people", "years", "later", "minutes", "days", "time", "story",
+    "unsolved", "mystery", "true", "crime", "secret", "cinematic", "dramatic", "lighting",
+    "vertical", "photography", "moody", "noir", "ultra", "detailed", "text", "watermark",
+    "vintage", "scene", "style", "shot", "close", "view", "dark", "deep",
+})
+
+_REJECT_TITLE_TOKENS = (
+    "screenshot", "logo", "icon", "generic", "diagram", "chart", "wikipedia", "wiki",
+    "coat of arms", "flag of", "seal of", "emblem", "stamp", "book cover", "poster",
+    "flyer", "meme", "svg", "button", "banner", "signature", "autograph", "map of",
+    "locator map", "schematic", "graph", "table", "infographic", "collage", "plaque",
+    "historical marker", "grave", "gravestone", "tombstone", "cemetery", "headstone",
+    "volunteer fire", "fire department", "fire station", "firehouse", "courthouse",
+    "city hall", "post office", "high school", "elementary school", "church of",
+    "headshot", "selfie", "mugshot",
+    "ad for", "advertisement", "advert", "commercial ad", "newspaper", "nytimes",
+    "gazette", "headline", "magazine", "front page", "page scan", "document",
+    "washing machine", "appliance", "football", "soccer", "crest", "emblem",
+    "cartoon", "comic", "clipart", "vector", "infographic", "brochure", "catalog",
+    "catalogue", "menu", "receipt", "ticket stub", "postage", "postcard", "trading card",
+    "album cover", "dvd", "vhs", "thumbnail", "oyster bar", "hotel", "motel", "restaurant", "cafe", "storefront", "supermarket",
+)
+
+_BIOPORTRAIT_CAT_TOKENS = (
+    "living people", "births", "deaths", "portraits of", "people from", "actors",
+    "politicians", "psychologists", "writers", "scientists", "athletes", "musicians",
+)
+
+_AMBIGUOUS_SINGLE_WORDS = frozenset({
+    "money", "note", "case", "file", "line", "hand", "time", "back", "side", "name",
+    "life", "work", "part", "turn", "left", "right", "high", "long", "real", "open",
+    "cold", "dead", "lost", "last", "next", "made", "took", "went", "came", "found",
+    "mystery", "crime", "secret", "evidence", "story", "truth", "shadow", "shadows",
+})
+
+
+@dataclass
+class _CandidatePhoto:
+    url: str
+    title: str
+    description: str
+    categories: str
+    credit: str
+    width: int
+    height: int
+    source: str  # "wikipedia" | "openverse" | "wikimedia"
+    tags: list[str] = field(default_factory=list)
+
+
+def _tokenize(text: str) -> set[str]:
+    clean = re.sub(r"<[^>]+>", " ", text or "")
+    words = re.findall(r"[a-z0-9]{3,}", clean.lower())
+    return {w for w in words if w not in _STOPWORDS}
+
+
+def _strip_html(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text or "")).strip()
+
+
+def _aspect_ok(width: int, height: int) -> bool:
+    if width < 450 or height < 350:
+        return False
+    ratio = width / float(height)
+    return 0.35 <= ratio <= 2.65
+
+
+def _is_rejected_photo(cand: _CandidatePhoto, allowed_context: str) -> bool:
+    """Reject off-topic signs, fire departments, logos, diagrams, and unrelated human portraits."""
+    ctx_low = allowed_context.lower()
+    title_low = cand.title.lower()
+    desc_low = cand.description.lower()
+    cats_low = cand.categories.lower()
+    combined = f"{title_low} {desc_low}"
+
+    if cand.source == "openverse" and re.search(r"[\U0001F300-\U0001FAFF]", cand.title):
+        return True
+    for bad in _REJECT_TITLE_TOKENS:
+        if bad in title_low and bad not in ctx_low:
+            return True
+        if bad in ("volunteer fire", "fire department", "fire station", "screenshot", "diagram", "infographic"):
+            if bad in combined and bad not in ctx_low:
+                return True
+
+    # Reject biographical portraits of unrelated people (e.g., "John Money" when searching "money")
+    if cand.source != "wikipedia":
+        is_bio = any(tok in cats_low for tok in _BIOPORTRAIT_CAT_TOKENS)
+        if is_bio:
+            # Allow only if a proper name word from the title appears in the scene/topic context
+            title_stem = re.sub(r"^file:", "", title_low)
+            title_stem = re.sub(r"\.[a-z0-9]+$", "", title_stem)
+            name_words = [w for w in re.findall(r"[a-z]{4,}", title_stem) if w not in _STOPWORDS and w not in _AMBIGUOUS_SINGLE_WORDS]
+            if not name_words or not all(w in ctx_low for w in name_words[:2]):
+                return True
+        # Also catch Wikimedia "First Last (YYYY)" portrait naming patterns
+        if re.search(r"\b[A-Z][a-z]+ [A-Z][a-z]+\s*\(\d{4}\)", cand.title):
+            title_stem = re.sub(r"^File:", "", cand.title)
+            m = re.search(r"\b([A-Z][a-z]+)\s+([A-Z][a-z]+)\s*\(\d{4}\)", title_stem)
+            if m and (m.group(1).lower() not in ctx_low or m.group(2).lower() not in ctx_low):
+                return True
+    return False
+
+
+def _score_candidate(cand: _CandidatePhoto, scene: Scene, topic: str = "") -> float:
+    """Compute relevance score of a candidate photo for a specific scene."""
+    context = f"{topic} {scene.narration} {scene.visual_prompt} {' '.join(scene.keywords)}"
+    if _is_rejected_photo(cand, context):
+        return -10.0
+
+    kw_tokens = _tokenize(" ".join(scene.keywords))
+    scene_tokens = _tokenize(f"{scene.narration} {scene.visual_prompt}")
+    cand_title_tokens = _tokenize(cand.title)
+    cand_all_tokens = _tokenize(f"{cand.title} {cand.description} {' '.join(cand.tags)} {cand.categories}")
+
+    kw_title_overlap = len(kw_tokens & cand_title_tokens)
+    kw_all_overlap = len(kw_tokens & cand_all_tokens)
+    scene_overlap = len(scene_tokens & cand_all_tokens)
+
+    score = kw_title_overlap * 3.5 + kw_all_overlap * 2.0 + scene_overlap * 0.9
+
+    # Wikipedia archival photos from the exact topic article get a strong base bonus
+    if cand.source == "wikipedia":
+        score += 4.5
+
+    # Prefer portrait or balanced photos for 9:16 vertical crop (less cropping loss)
+    if cand.height >= cand.width:
+        score += 0.8
+    elif cand.width / max(1, cand.height) <= 1.6:
+        score += 0.4
+
+    # Prefer higher resolution
+    if cand.width >= 900 and cand.height >= 700:
+        score += 0.5
+    return score
 
 
 def _apply_cinematic_grade(img: Image.Image, width: int = 1080, height: int = 1920, mood: str = "mystery") -> Image.Image:
@@ -31,11 +174,9 @@ def _apply_cinematic_grade(img: Image.Image, width: int = 1080, height: int = 19
     else:
         fitted = ImageEnhance.Contrast(fitted).enhance(1.06)
 
-    # Add subtle top/bottom dark gradient scrim so titles and captions pop cleanly
     arr = np.asarray(fitted, dtype=np.float32)
     y = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
     x = np.linspace(-1.0, 1.0, width, dtype=np.float32)[None, :, None]
-    # Top scrim (0..0.18), bottom scrim (0.62..1.0), soft radial vignette
     top_scrim = np.clip((0.18 - y) / 0.18, 0.0, 1.0) * 0.42
     bot_scrim = np.clip((y - 0.58) / 0.42, 0.0, 1.0) * 0.58
     rad = np.clip((x * x + (y * 2.0 - 1.0) ** 2 - 0.45) * 0.25, 0.0, 0.30)
@@ -45,32 +186,69 @@ def _apply_cinematic_grade(img: Image.Image, width: int = 1080, height: int = 19
 
 
 def _is_valid_visual(img: Image.Image) -> bool:
-    if img.width < 250 or img.height < 250:
+    if img.width < 350 or img.height < 350:
         return False
-    arr = np.asarray(img.convert("RGB"), dtype=np.float32)
-    # Reject solid-color / blank / error images
+    small = img.convert("RGB").resize((240, 240))
+    arr = np.asarray(small, dtype=np.float32)
     if float(np.std(arr)) < 12.0:
+        return False
+
+    # Reject scanned newspaper pages / black-and-white ads / white-background text graphics
+    lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    sat = np.max(arr, axis=2) - np.min(arr, axis=2)
+    bright_paper_frac = float(np.mean((lum > 185.0) & (sat < 28.0)))
+    high_contrast_text_edges = float(np.mean(np.abs(np.diff(lum, axis=1)) > 55.0))
+    if bright_paper_frac > 0.42 and high_contrast_text_edges > 0.11:
+        return False
+    if bright_paper_frac > 0.65 and float(np.mean(sat)) < 22.0:
+        return False
+
+    # Reject screenshots / white-bordered collages (flat pure-white vertical or horizontal bands)
+    white_cols = float(np.mean((np.mean(lum, axis=0) > 235.0) & (np.std(lum, axis=0) < 18.0)))
+    white_rows = float(np.mean((np.mean(lum, axis=1) > 235.0) & (np.std(lum, axis=1) < 18.0)))
+    if white_cols > 0.08 or white_rows > 0.12:
         return False
     return True
 
 
-def _fetch_pollinations(prompt: str, seed: int, timeout: float = 40.0) -> Image.Image | None:
+def _crop_pollinations_watermark(img: Image.Image) -> Image.Image:
+    """Trim the bottom 9% strip where Pollinations stamps its corner logo."""
+    cut_h = max(300, int(round(img.height * 0.91)))
+    return img.crop((0, 0, img.width, cut_h))
+
+
+def _fetch_pollinations(
+    prompt: str,
+    seed: int,
+    *,
+    timeout: float = 40.0,
+    state: dict[str, Any] | None = None,
+) -> Image.Image | None:
+    """Fetch AI visual from Pollinations, cropping bottom watermark and short-circuiting on HTTP 402."""
+    if state is not None and state.get("pollinations_blocked"):
+        return None
     encoded = urllib.parse.quote(prompt[:280], safe="")
     url = (
         f"https://image.pollinations.ai/prompt/{encoded}"
-        f"?width=768&height=1344&nologo=true&seed={seed}"
+        f"?width=768&height=1440&nologo=true&seed={seed}"
     )
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             if attempt > 0:
                 time.sleep(2.5)
             with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-                resp = client.get(url, headers={"User-Agent": "ZyberStudio/1.0"})
+                resp = client.get(url, headers={"User-Agent": WIKIMEDIA_USER_AGENT})
             if resp.status_code == 200 and "image" in resp.headers.get("content-type", ""):
                 img = Image.open(io.BytesIO(resp.content))
                 img.load()
+                img = _crop_pollinations_watermark(img)
                 if _is_valid_visual(img):
                     return img
+            elif resp.status_code in (401, 402, 403):
+                log.info("Pollinations returned HTTP %d; disabling for remaining scenes", resp.status_code)
+                if state is not None:
+                    state["pollinations_blocked"] = True
+                return None
             elif resp.status_code in (429, 502, 503, 504):
                 continue
             else:
@@ -80,29 +258,118 @@ def _fetch_pollinations(prompt: str, seed: int, timeout: float = 40.0) -> Image.
     return None
 
 
-def _fetch_wikimedia(keywords: list[str], used_urls: set[str], timeout: float = 15.0) -> tuple[Image.Image | None, str]:
-    query = " ".join(keywords[:3]) or "vintage detective mystery"
-    params = {
-        "action": "query",
-        "generator": "search",
-        "gsrnamespace": "6",
-        "gsrsearch": f"{query} filetype:bitmap",
-        "gsrlimit": "6",
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata|size",
-        "iiurlwidth": "1200",
-        "format": "json",
-    }
+def _clean_wiki_search_query(topic: str) -> str:
+    """Remove generic filler words so Wikipedia finds the actual subject article."""
+    words = [w for w in re.findall(r"[A-Za-z0-9.\-']+", topic) if w.lower() not in {
+        "the", "unsolved", "mystery", "mysteries", "story", "true", "crime", "secret",
+        "secrets", "of", "about", "a", "an", "famous", "real", "short", "video", "make",
+    }]
+    return " ".join(words).strip() or topic.strip()
+
+
+def _wikimedia_get(client: httpx.Client, url: str, params: dict[str, Any] | None = None) -> httpx.Response | None:
+    """GET with Wikimedia-compliant User-Agent and polite 429 retry."""
+    for attempt in range(3):
+        try:
+            resp = client.get(url, params=params, headers={"User-Agent": WIKIMEDIA_USER_AGENT})
+            if resp.status_code == 200:
+                return resp
+            if resp.status_code == 429:
+                retry_after = float(resp.headers.get("Retry-After", "2.5") or "2.5")
+                time.sleep(min(6.0, max(1.5, retry_after)))
+                continue
+            return resp
+        except Exception as exc:
+            log.warning("HTTP GET failed (%s): %s", url[:60], exc)
+            time.sleep(1.0)
+    return None
+
+
+def _fetch_wikipedia_topic_media(
+    topic: str,
+    wiki_topic: str = "",
+    *,
+    timeout: float = 15.0,
+) -> list[_CandidatePhoto]:
+    """Fetch curated, license-verified archival photographs from the topic's Wikipedia article."""
+    query = (wiki_topic or "").strip() or _clean_wiki_search_query(topic)
+    if not query or len(query) < 3:
+        return []
+
+    candidates: list[_CandidatePhoto] = []
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            resp = client.get(
-                "https://commons.wikimedia.org/w/api.php",
-                params=params,
-                headers={"User-Agent": "ZyberStudio/1.0 (https://github.com/anmolpreetsran177-ui/zyber-team)"},
+            slug = ""
+            if wiki_topic.strip():
+                slug = wiki_topic.strip().replace(" ", "_")
+            else:
+                sr = _wikimedia_get(
+                    client,
+                    "https://en.wikipedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "list": "search",
+                        "srsearch": query,
+                        "srlimit": "4",
+                        "format": "json",
+                    },
+                )
+                if not sr or sr.status_code != 200:
+                    return []
+                hits = sr.json().get("query", {}).get("search", [])
+                q_tokens = _tokenize(query)
+                for h in hits:
+                    t = str(h.get("title", ""))
+                    t_low = t.lower()
+                    if t_low.startswith(("list of ", "category:", "template:")) or "disambiguation" in t_low or "episodes" in t_low:
+                        continue
+                    if not q_tokens or (q_tokens & _tokenize(t)):
+                        slug = t.replace(" ", "_")
+                        break
+            if not slug:
+                return []
+
+            mr = _wikimedia_get(
+                client,
+                f"https://en.wikipedia.org/api/rest_v1/page/media-list/{urllib.parse.quote(slug, safe='()_.-')}",
             )
-            if resp.status_code != 200:
-                return None, ""
-            pages = resp.json().get("query", {}).get("pages", {})
+            if not mr or mr.status_code != 200:
+                return []
+            items = [i for i in mr.json().get("items", []) if i.get("type") == "image"]
+            captions_by_title: dict[str, str] = {}
+            file_titles: list[str] = []
+            for item in items:
+                ft = str(item.get("title", ""))
+                ft_low = ft.lower()
+                if not ft_low.startswith("file:") or not ft_low.endswith((".jpg", ".jpeg", ".png")):
+                    continue
+                if any(bad in ft_low for bad in _REJECT_TITLE_TOKENS):
+                    continue
+                cap = _strip_html((item.get("caption") or {}).get("text", ""))
+                captions_by_title[ft.replace("_", " ")] = cap
+                file_titles.append(ft)
+                if len(file_titles) >= 15:
+                    break
+
+            if not file_titles:
+                return []
+
+            # Batch-fetch licenses, URLs, and sizes in ONE Wikimedia API call
+            info_resp = _wikimedia_get(
+                client,
+                "https://commons.wikimedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "titles": "|".join(file_titles),
+                    "prop": "imageinfo",
+                    "iiprop": "url|extmetadata|size",
+                    "iiurlwidth": "1200",
+                    "format": "json",
+                },
+            )
+            if not info_resp or info_resp.status_code != 200:
+                return []
+            pages = (info_resp.json().get("query") or {}).get("pages") or {}
             for page in pages.values():
                 infos = page.get("imageinfo") or []
                 if not infos:
@@ -112,26 +379,263 @@ def _fetch_wikimedia(keywords: list[str], used_urls: set[str], timeout: float = 
                 lic = str((meta.get("LicenseShortName") or {}).get("value", "")).lower()
                 if not any(ok in lic for ok in ALLOWED_WIKIMEDIA_LICENSES):
                     continue
+                w = int(info.get("width") or 0)
+                h = int(info.get("height") or 0)
+                if not _aspect_ok(w, h):
+                    continue
                 img_url = info.get("thumburl") or info.get("url") or ""
-                title_low = str(page.get("title", "")).lower()
-                if not img_url or img_url in used_urls:
+                if not img_url:
                     continue
-                if not title_low.endswith((".jpg", ".jpeg")):
+                title = str(page.get("title", "File"))
+                desc = _strip_html(str((meta.get("ImageDescription") or {}).get("value", "")))
+                cap = captions_by_title.get(title, "")
+                cats = _strip_html(str((meta.get("Categories") or {}).get("value", "")))
+                candidates.append(
+                    _CandidatePhoto(
+                        url=img_url,
+                        title=title,
+                        description=f"{cap} {desc}".strip(),
+                        categories=cats,
+                        credit=f"Wikipedia/Wikimedia Commons: {title} ({lic.upper()})",
+                        width=w,
+                        height=h,
+                        source="wikipedia",
+                    )
+                )
+    except Exception as exc:
+        log.warning("Wikipedia topic media fetch failed: %s", exc)
+    return candidates
+
+
+def _build_scene_queries(scene: Scene) -> list[str]:
+    """Generate clean 2-word photographic search queries (never a bare ambiguous noun)."""
+    queries: list[str] = []
+    seen: set[str] = set()
+
+    def _add(q: str) -> None:
+        cleaned = " ".join(q.split())[:55].strip()
+        words = cleaned.split()
+        if not cleaned or cleaned.lower() in seen:
+            return
+        if len(words) == 1 and words[0].lower() in _AMBIGUOUS_SINGLE_WORDS:
+            return
+        seen.add(cleaned.lower())
+        queries.append(cleaned)
+
+    # 1. Multi-word keywords directly (best signal)
+    for kw in scene.keywords:
+        if len(kw.split()) >= 2:
+            _add(kw)
+
+    # 2. Pairs of single-word keywords (never ambiguous lone words)
+    single_kws = [kw.strip() for kw in scene.keywords if len(kw.split()) == 1 and len(kw.strip()) >= 3]
+    if len(single_kws) >= 2:
+        _add(f"{single_kws[0]} {single_kws[1]}")
+    if len(single_kws) >= 3:
+        _add(f"{single_kws[0]} {single_kws[2]}")
+
+    # 3. Concrete noun pairs extracted from visual_prompt
+    prompt_words = [
+        w for w in re.findall(r"[a-z]{4,}", scene.visual_prompt.lower())
+        if w not in _STOPWORDS and w not in _AMBIGUOUS_SINGLE_WORDS
+    ]
+    if len(prompt_words) >= 2:
+        _add(f"{prompt_words[0]} {prompt_words[1]}")
+    if len(prompt_words) >= 4:
+        _add(f"{prompt_words[2]} {prompt_words[3]}")
+
+    # 4. Safe concrete single keyword only if not ambiguous
+    for kw in single_kws:
+        if kw.lower() not in _AMBIGUOUS_SINGLE_WORDS:
+            _add(kw)
+
+    return queries[:4]
+
+
+def _fetch_openverse_pool(
+    scenes: list[Scene],
+    *,
+    max_requests: int = 4,
+    timeout: float = 15.0,
+) -> list[_CandidatePhoto]:
+    """Fetch a shared pool of CC0/PD/CC-BY photographs from Openverse (stays under anonymous rate limit)."""
+    pool: list[_CandidatePhoto] = []
+    seen_urls: set[str] = set()
+    queries: list[str] = []
+    seen_q: set[str] = set()
+
+    # Pick diverse queries spread across scenes
+    step = max(1, len(scenes) // max(1, max_requests))
+    ordered_scenes = scenes[::step] + [s for s in scenes if s not in scenes[::step]]
+    for scene in ordered_scenes:
+        for q in _build_scene_queries(scene):
+            ql = q.lower()
+            if ql not in seen_q:
+                seen_q.add(ql)
+                queries.append(q)
+                break
+        if len(queries) >= max_requests:
+            break
+
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            for idx, q in enumerate(queries):
+                if idx > 0:
+                    time.sleep(0.5)
+                resp = client.get(
+                    "https://api.openverse.org/v1/images/",
+                    params={
+                        "q": q,
+                        "page_size": "20",
+                        "license_type": "commercial,modification",
+                        "category": "photograph",
+                    },
+                    headers={"User-Agent": WIKIMEDIA_USER_AGENT},
+                )
+                if resp.status_code == 429:
+                    log.info("Openverse rate-limited after %d request(s); continuing with pool", idx)
+                    break
+                if resp.status_code != 200:
                     continue
-                if any(bad in title_low for bad in ("screenshot", "logo", "icon", "generic", "diagram", "chart", "wikipedia", "wiki")):
-                    continue
-                if info.get("width", 0) < 400 or info.get("height", 0) < 400:
-                    continue
-                img_resp = client.get(img_url, headers={"User-Agent": "ZyberStudio/1.0"})
-                if img_resp.status_code != 200:
-                    continue
-                img = Image.open(io.BytesIO(img_resp.content))
-                img.load()
-                if not _is_valid_visual(img):
-                    continue
-                used_urls.add(img_url)
-                credit = f"Wikimedia Commons: {page.get('title', 'File')} ({lic.upper()})"
-                return img, credit
+                for item in resp.json().get("results", []):
+                    img_url = str(item.get("url") or "")
+                    if not img_url or img_url in seen_urls:
+                        continue
+                    w = int(item.get("width") or 0)
+                    h = int(item.get("height") or 0)
+                    if not _aspect_ok(w, h):
+                        continue
+                    lic = str(item.get("license") or "cc").upper()
+                    src = str(item.get("source") or "openverse")
+                    title = str(item.get("title") or q)
+                    tags = [str(t.get("name", "")) for t in (item.get("tags") or []) if isinstance(t, dict)]
+                    seen_urls.add(img_url)
+                    pool.append(
+                        _CandidatePhoto(
+                            url=img_url,
+                            title=title,
+                            description=f"{title} {' '.join(tags)}".strip(),
+                            categories="",
+                            credit=f"Openverse/{src}: {title[:60]} ({lic})",
+                            width=w,
+                            height=h,
+                            source="openverse",
+                            tags=tags,
+                        )
+                    )
+    except Exception as exc:
+        log.warning("Openverse pool fetch failed: %s", exc)
+    return pool
+
+
+def _search_wikimedia_candidates(
+    client: httpx.Client,
+    query: str,
+    *,
+    limit: int = 12,
+) -> list[_CandidatePhoto]:
+    """Search Wikimedia Commons for licensed high-res photos with full metadata for scoring."""
+    resp = _wikimedia_get(
+        client,
+        "https://commons.wikimedia.org/w/api.php",
+        params={
+            "action": "query",
+            "generator": "search",
+            "gsrnamespace": "6",
+            "gsrsearch": f"{query} filetype:bitmap",
+            "gsrlimit": str(limit),
+            "prop": "imageinfo",
+            "iiprop": "url|extmetadata|size",
+            "iiurlwidth": "1200",
+            "format": "json",
+        },
+    )
+    if not resp or resp.status_code != 200:
+        return []
+    pages = (resp.json().get("query") or {}).get("pages") or {}
+    out: list[_CandidatePhoto] = []
+    for page in pages.values():
+        infos = page.get("imageinfo") or []
+        if not infos:
+            continue
+        info = infos[0]
+        meta = info.get("extmetadata") or {}
+        lic = str((meta.get("LicenseShortName") or {}).get("value", "")).lower()
+        if not any(ok in lic for ok in ALLOWED_WIKIMEDIA_LICENSES):
+            continue
+        title = str(page.get("title", ""))
+        if not title.lower().endswith((".jpg", ".jpeg")):
+            continue
+        w = int(info.get("width") or 0)
+        h = int(info.get("height") or 0)
+        if not _aspect_ok(w, h):
+            continue
+        img_url = info.get("thumburl") or info.get("url") or ""
+        if not img_url:
+            continue
+        desc = _strip_html(str((meta.get("ImageDescription") or {}).get("value", "")))
+        obj_name = _strip_html(str((meta.get("ObjectName") or {}).get("value", "")))
+        cats = _strip_html(str((meta.get("Categories") or {}).get("value", "")))
+        out.append(
+            _CandidatePhoto(
+                url=img_url,
+                title=title,
+                description=f"{obj_name} {desc}".strip(),
+                categories=cats,
+                credit=f"Wikimedia Commons: {title} ({lic.upper()})",
+                width=w,
+                height=h,
+                source="wikimedia",
+            )
+        )
+    return out
+
+
+def _download_photo(client: httpx.Client, url: str) -> Image.Image | None:
+    resp = _wikimedia_get(client, url)
+    if not resp or resp.status_code != 200:
+        return None
+    try:
+        img = Image.open(io.BytesIO(resp.content))
+        img.load()
+        if _is_valid_visual(img):
+            return img
+    except Exception:
+        return None
+    return None
+
+
+def _fetch_wikimedia(
+    keywords: list[str],
+    used_urls: set[str],
+    timeout: float = 15.0,
+    *,
+    scene: Scene | None = None,
+    topic: str = "",
+) -> tuple[Image.Image | None, str]:
+    """Scored Wikimedia Commons photo fetcher (backwards-compatible signature)."""
+    dummy = scene or Scene(index=1, narration=" ".join(keywords), visual_prompt=" ".join(keywords), keywords=keywords)
+    queries = _build_scene_queries(dummy) or [" ".join(keywords[:2]) or "night landscape"]
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            for qi, q in enumerate(queries[:2]):
+                if qi > 0:
+                    time.sleep(1.1)
+                cands = _search_wikimedia_candidates(client, q, limit=12)
+                scored = [
+                    (_score_candidate(c, dummy, topic=topic), c)
+                    for c in cands
+                    if c.url not in used_urls
+                ]
+                scored.sort(key=lambda pair: pair[0], reverse=True)
+                for score, cand in scored:
+                    if score < 1.5:
+                        continue
+                    img = _download_photo(client, cand.url)
+                    if img is not None:
+                        used_urls.add(cand.url)
+                        used_titles.add(cand.title.strip().lower())
+                        return img, cand.credit
     except Exception as exc:
         log.warning("Wikimedia fetch failed: %s", exc)
     return None, ""
@@ -144,66 +648,47 @@ def generate_procedural_scene(
     height: int = 1920,
     mood: str = "mystery",
 ) -> Image.Image:
-    """Create a rich, non-blank atmospheric cinematic backdrop as a guaranteed $0 fallback."""
+    """Create a sleek, minimal dark cinema backdrop (no cheap badges or circles) as an offline $0 fallback."""
     palettes = {
         "mystery": [
-            ((12, 18, 32), (48, 22, 30), (218, 165, 72)),
-            ((14, 24, 28), (22, 48, 56), (185, 130, 65)),
-            ((20, 14, 28), (58, 24, 38), (225, 180, 90)),
-            ((10, 16, 26), (32, 42, 64), (200, 145, 70)),
+            ((10, 15, 26), (34, 18, 28), (218, 165, 72)),
+            ((12, 20, 26), (18, 38, 48), (185, 130, 65)),
+            ((18, 12, 24), (44, 20, 34), (225, 180, 90)),
+            ((10, 14, 24), (26, 36, 56), (200, 145, 70)),
         ],
         "upbeat": [
-            ((18, 24, 52), (76, 36, 98), (255, 196, 78)),
-            ((16, 42, 58), (32, 92, 112), (255, 210, 90)),
+            ((16, 22, 48), (64, 32, 86), (255, 196, 78)),
+            ((14, 36, 52), (28, 78, 98), (255, 210, 90)),
         ],
         "documentary": [
-            ((18, 22, 30), (46, 56, 72), (210, 175, 110)),
-            ((24, 20, 18), (64, 52, 42), (220, 185, 120)),
+            ((16, 20, 28), (38, 48, 64), (210, 175, 110)),
+            ((22, 18, 16), (54, 44, 36), (220, 185, 120)),
         ],
     }
     group = palettes.get(mood, palettes["mystery"])
     c1, c2, accent = group[(scene.index - 1) % len(group)]
 
-    # Smooth diagonal atmospheric gradient + spotlight bokeh + subtle film grain
     y = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
     x = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
-    mix = np.clip(0.65 * y + 0.35 * x, 0.0, 1.0)
+    mix = np.clip(0.68 * y + 0.32 * x, 0.0, 1.0)
     bg = np.zeros((height, width, 3), dtype=np.float32)
     for ch in range(3):
         bg[:, :, ch] = c1[ch] * (1.0 - mix) + c2[ch] * mix
 
-    # Add cinematic spotlight glow
-    cx = 0.3 + 0.4 * ((scene.index * 37) % 100) / 100.0
-    cy = 0.25 + 0.25 * ((scene.index * 53) % 100) / 100.0
-    dist2 = (x - cx) ** 2 + ((y - cy) * 1.4) ** 2
-    glow = np.exp(-dist2 * 6.5) * 0.45
+    cx = 0.32 + 0.36 * ((scene.index * 37) % 100) / 100.0
+    cy = 0.28 + 0.22 * ((scene.index * 53) % 100) / 100.0
+    dist2 = (x - cx) ** 2 + ((y - cy) * 1.35) ** 2
+    glow = np.exp(-dist2 * 5.5) * 0.38
     for ch in range(3):
         bg[:, :, ch] += accent[ch] * glow
 
-    # Subtle deterministic film grain
     rng = np.random.default_rng(scene.index * 1009 + 42)
-    grain = rng.normal(0.0, 5.5, size=(height, width, 1)).astype(np.float32)
+    grain = rng.normal(0.0, 4.5, size=(height, width, 1)).astype(np.float32)
     bg = np.clip(bg + grain, 0, 255).astype(np.uint8)
     img = Image.fromarray(bg, mode="RGB")
 
-    # Add subtle architectural / geometric framing lines for visual polish
     draw = ImageDraw.Draw(img, "RGBA")
-    draw.rectangle([48, 80, width - 48, height - 80], outline=(accent[0], accent[1], accent[2], 55), width=2)
-    # Soft circular light beams
-    for k in range(3):
-        rx = int(width * (0.2 + 0.3 * ((scene.index + k) % 3)))
-        ry = int(height * (0.28 + 0.14 * k))
-        r = 160 + k * 70
-        draw.ellipse([rx - r, ry - r, rx + r, ry + r], fill=(accent[0], accent[1], accent[2], 18))
-
-    # Subtle scene tag badge at top-left
-    try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 30)
-    except Exception:
-        font = ImageFont.load_default()
-    badge = f"SCENE {scene.index:02d}"
-    draw.rounded_rectangle([72, 110, 265, 162], radius=10, fill=(0, 0, 0, 120), outline=(accent[0], accent[1], accent[2], 140), width=2)
-    draw.text((92, 120), badge, fill=(accent[0], accent[1], accent[2], 230), font=font)
+    draw.rectangle([52, 84, width - 52, height - 84], outline=(accent[0], accent[1], accent[2], 42), width=2)
     return _apply_cinematic_grade(img, width=width, height=height, mood=mood)
 
 
@@ -215,40 +700,111 @@ def acquire_scene_visuals(
     mood: str = "mystery",
     width: int = 1080,
     height: int = 1920,
+    topic: str = "",
+    wiki_topic: str = "",
 ) -> list[str]:
-    """Fetch or generate 1080x1920 visuals for each scene. Returns attribution credits."""
+    """Fetch or generate 1080x1920 visuals for each scene using watermark-free $0 sources."""
     out_dir.mkdir(parents=True, exist_ok=True)
     credits: list[str] = []
-    used_wiki: set[str] = set()
+    used_urls: set[str] = set()
+    used_titles: set[str] = set()
+    state: dict[str, Any] = {"pollinations_blocked": False}
 
-    for scene in scenes:
-        dest = out_dir / f"scene_{scene.index:02d}.jpg"
-        img: Image.Image | None = None
-        credit = ""
+    # Build shared pools upfront (minimizes API calls and avoids rate-limiting!)
+    shared_pool: list[_CandidatePhoto] = []
+    if source in ("auto", "wikimedia") and (topic or wiki_topic):
+        wiki_cands = _fetch_wikipedia_topic_media(topic, wiki_topic=wiki_topic)
+        if wiki_cands:
+            log.info("Loaded %d archival photos from Wikipedia for '%s'", len(wiki_cands), wiki_topic or topic)
+            shared_pool.extend(wiki_cands)
 
-        seed = int(hashlib.sha256(f"{scene.index}:{scene.visual_prompt}".encode()).hexdigest()[:8], 16)
+    if source in ("auto", "openverse"):
+        ov_cands = _fetch_openverse_pool(scenes, max_requests=4)
+        if ov_cands:
+            log.info("Loaded %d CC photos from Openverse pool", len(ov_cands))
+            shared_pool.extend(ov_cands)
 
-        if source in ("auto", "pollinations"):
-            img = _fetch_pollinations(scene.visual_prompt, seed=seed)
+    with httpx.Client(timeout=18.0, follow_redirects=True) as client:
+        for idx, scene in enumerate(scenes):
+            dest = out_dir / f"scene_{scene.index:02d}.jpg"
+            img: Image.Image | None = None
+            credit = ""
+
+            seed = int(hashlib.sha256(f"{scene.index}:{scene.visual_prompt}".encode()).hexdigest()[:8], 16)
+
+            # Explicit pollinations mode tries Pollinations first (watermark-cropped)
+            if source == "pollinations":
+                img = _fetch_pollinations(scene.visual_prompt, seed=seed, state=state)
+                if img is not None:
+                    credit = f"Scene {scene.index}: Pollinations AI (free, watermark-cropped)"
+
+            # Match best unused photo from shared Wikipedia + Openverse pool first
+            if img is None and source in ("auto", "openverse", "wikimedia") and shared_pool:
+                scored_pool = [
+                    (_score_candidate(c, scene, topic=topic), c)
+                    for c in shared_pool
+                    if c.url not in used_urls and c.title.strip().lower() not in used_titles
+                ]
+                scored_pool.sort(key=lambda pair: pair[0], reverse=True)
+                min_threshold = 3.5 if source == "auto" else 1.8
+                for score, cand in scored_pool[:5]:
+                    if score < min_threshold:
+                        break
+                    downloaded = _download_photo(client, cand.url)
+                    if downloaded is not None:
+                        img = downloaded
+                        credit = f"Scene {scene.index}: {cand.credit}"
+                        used_urls.add(cand.url)
+                        used_titles.add(cand.title.strip().lower())
+                        break
+
+            # Targeted paced Wikimedia Commons search for any scene still unmatched
+            if img is None and source in ("auto", "wikimedia"):
+                if idx > 0:
+                    time.sleep(1.1)
+                img, wm_credit = _fetch_wikimedia(
+                    scene.keywords,
+                    used_urls,
+                    scene=scene,
+                    topic=topic,
+                )
+                if img is not None:
+                    credit = f"Scene {scene.index}: {wm_credit}"
+
+            # Second pass on shared pool with relaxed threshold before ever falling back to procedural
+            if img is None and source in ("auto", "openverse", "wikimedia") and shared_pool:
+                scored_pool = [
+                    (_score_candidate(c, scene, topic=topic), c)
+                    for c in shared_pool
+                    if c.url not in used_urls and c.title.strip().lower() not in used_titles
+                ]
+                scored_pool.sort(key=lambda pair: pair[0], reverse=True)
+                for score, cand in scored_pool[:3]:
+                    if score < 2.2:
+                        break
+                    downloaded = _download_photo(client, cand.url)
+                    if downloaded is not None:
+                        img = downloaded
+                        credit = f"Scene {scene.index}: {cand.credit}"
+                        used_urls.add(cand.url)
+                        used_titles.add(cand.title.strip().lower())
+                        break
+
+            # Last resort before procedural: single Pollinations attempt (auto short-circuits on 402)
+            if img is None and source == "auto" and not state.get("pollinations_blocked"):
+                img = _fetch_pollinations(scene.visual_prompt, seed=seed, state=state)
+                if img is not None:
+                    credit = f"Scene {scene.index}: Pollinations AI (free, watermark-cropped)"
+
             if img is not None:
-                credit = f"Scene {scene.index}: Pollinations AI (free, no watermark)"
+                final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)
+            else:
+                final_img = generate_procedural_scene(scene, width=width, height=height, mood=mood)
+                credit = f"Scene {scene.index}: Zyber procedural cinema visual (CC0)"
 
-        if img is None and source in ("auto", "wikimedia"):
-            img, credit = _fetch_wikimedia(scene.keywords, used_wiki)
-            if img is None and scene.keywords:
-                img, credit = _fetch_wikimedia([scene.keywords[0]], used_wiki)
-        if source in ("auto", "pollinations"):
-            time.sleep(1.5)
-
-        if img is not None:
-            final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)
-        else:
-            final_img = generate_procedural_scene(scene, width=width, height=height, mood=mood)
-            credit = f"Scene {scene.index}: Zyber procedural cinema visual (CC0)"
-
-        final_img.save(dest, format="JPEG", quality=92)
-        scene.image_path = dest
-        scene.source_credit = credit
-        if credit:
-            credits.append(credit)
+            final_img.save(dest, format="JPEG", quality=92)
+            scene.image_path = dest
+            scene.source_credit = credit
+            if credit:
+                credits.append(credit)
     return credits

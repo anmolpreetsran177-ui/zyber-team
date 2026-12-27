@@ -80,52 +80,52 @@ def _fallback_crime_or_topic_plan(topic: str, duration: int, mood: str) -> Scrip
             (
                 "In 1971, a man in a dark suit vanished from mid-air with two hundred thousand dollars.",
                 "man in dark suit and sunglasses boarding a rainy 1970s commercial airplane at night, noir cinematography, dramatic rim lighting",
-                ["airplane", "night", "rain", "1970s"],
+                ["Boeing 727", "airplane night", "commercial jet"],
             ),
             (
                 "He bought a one-way ticket from Portland to Seattle under the name Dan Cooper.",
                 "vintage 1970s airport boarding pass and dimly lit terminal counter, moody film grain, cinematic",
-                ["vintage", "airport", "ticket"],
+                ["airport terminal", "boarding gate", "runway night"],
             ),
             (
                 "Minutes after takeoff, he handed a flight attendant a quiet note.",
                 "hand passing a folded paper note inside a dimly lit vintage airplane cabin, suspenseful close up",
-                ["airplane", "cabin", "note"],
+                ["airplane cabin", "aircraft interior", "airplane window"],
             ),
             (
                 "Inside his briefcase, he claimed, was a ticking bomb.",
                 "open black leather briefcase in dark cabin shadows showing mysterious red wires, thriller lighting",
-                ["briefcase", "shadows", "mystery"],
+                ["leather briefcase", "black suitcase", "dark corridor"],
             ),
             (
                 "The FBI scrambled on the ground, gathering marked twenty-dollar bills and four parachutes.",
                 "stack of vintage twenty dollar bills under a desk lamp in a 1970s detective office, noir",
-                ["detective", "cash", "office"],
+                ["twenty dollar bill", "dollar banknotes", "cash stack"],
             ),
             (
                 "Once the ransom was aboard, Cooper ordered the pilots back into a freezing thunderstorm.",
                 "commercial jet flying through dark storm clouds with distant lightning at night, cinematic",
-                ["storm", "clouds", "airplane"],
+                ["thunderstorm lightning", "dark storm clouds", "night sky"],
             ),
             (
                 "At ten thousand feet, he lowered the rear airstair into the pitch-black sky.",
                 "open rear aircraft stairway facing dark rainy night clouds above pine forests, dramatic",
-                ["night", "forest", "storm"],
+                ["aircraft stairs", "night clouds", "storm sky"],
             ),
             (
                 "Then, without a single trace, he stepped out into the storm and disappeared forever.",
                 "lone silhouette jumping from an aircraft into foggy Pacific Northwest pine forest at night",
-                ["forest", "fog", "night"],
+                ["pine forest fog", "misty forest", "evergreen trees"],
             ),
             (
                 "Nine years later, a boy digging by a river found crumbling bundles of the ransom cash.",
                 "weathered old banknotes half buried in wet sandy riverbank beside misty evergreen trees",
-                ["riverbank", "forest", "evidence"],
+                ["sandy riverbank", "misty river", "forest stream"],
             ),
             (
                 "Over fifty years later, the FBI closed the case, and no one ever solved who Dan Cooper really was.",
                 "vintage manila FBI case file stamped unsolved on a dark wooden desk under a single lamp",
-                ["case file", "detective", "desk"],
+                ["vintage desk lamp", "detective desk", "archive folder"],
             ),
         ]
         target = max(6, min(len(raw_scenes), round(duration / 3.8)))
@@ -138,7 +138,7 @@ def _fallback_crime_or_topic_plan(topic: str, duration: int, mood: str) -> Scrip
             )
             for i, (n, p, k) in enumerate(raw_scenes[:target], start=1)
         ]
-        return ScriptPlan(title=clean_topic[:50] or "Unsolved Mystery", hook=scenes[0].narration, mood="mystery", scenes=scenes)
+        return ScriptPlan(title=clean_topic[:50] or "Unsolved Mystery", hook=scenes[0].narration, mood="mystery", scenes=scenes, wiki_topic="D. B. Cooper")
 
     # Generic structured fallback for any non-mystery topic
     lines = [
@@ -175,9 +175,9 @@ def generate_script_plan(llm: LLMClient | None, topic_or_script: str, duration: 
         "- Tell a real, compelling story with concrete details, tension, and a memorable ending.\n"
         "- Each scene has: narration (8-16 words, plain spoken English, no stage directions, no markdown), "
         "visual_prompt (rich cinematic vertical 9:16 scene description, NO text/letters/watermarks in image), "
-        "and keywords (2-4 simple English search nouns for stock/archival photography).\n"
+        "and keywords (2-3 concrete 2-word photographic search phrases for stock/archival photos; avoid ambiguous single words like money, note, or case — use dollar bills, handwritten letter, vintage desk instead).\n"
         "- Respond with ONLY valid JSON matching this schema:\n"
-        '{"title": "Short Punchy Title", "mood": "mystery|documentary|upbeat", '
+        '{"title": "Short Punchy Title", "wiki_topic": "Exact Wikipedia article title if real event/person/place, else empty string", "mood": "mystery|documentary|upbeat", '
         '"scenes": [{"narration": "...", "visual_prompt": "...", "keywords": ["...", "..."]}]}'
     )
     try:
@@ -216,4 +216,5 @@ def generate_script_plan(llm: LLMClient | None, topic_or_script: str, duration: 
     plan_mood = str(parsed.get("mood", mood)).strip().lower()
     if plan_mood not in {"mystery", "documentary", "upbeat"}:
         plan_mood = mood
-    return ScriptPlan(title=title[:60], hook=scenes[0].narration, mood=plan_mood, scenes=scenes)
+    wiki_topic = str(parsed.get("wiki_topic", "")).strip()[:80]
+    return ScriptPlan(title=title[:60], hook=scenes[0].narration, mood=plan_mood, scenes=scenes, wiki_topic=wiki_topic)

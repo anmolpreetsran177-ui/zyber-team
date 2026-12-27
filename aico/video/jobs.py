@@ -164,6 +164,7 @@ def dispatch_github_render(job: dict[str, Any], settings: VideoSettings) -> tupl
         "duration": str(job.get("duration", settings.duration)),
         "voice": settings.voice,
         "caption_style": settings.caption_style,
+        "visual_source": settings.visual_source,
         "chat_id": str(job.get("chat_id") or ""),
     }
     try:
@@ -183,3 +184,81 @@ def dispatch_github_render(job: dict[str, Any], settings: VideoSettings) -> tupl
     except Exception as exc:
         log.warning("GitHub render dispatch failed: %s", exc)
         return False, str(exc)
+
+
+def sync_github_render_status(memory: MemoryStore) -> list[dict[str, Any]]:
+    """Sync active video jobs with live GitHub Actions render-video.yml workflow runs."""
+    jobs = list_video_jobs(memory, limit=50)
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not token or not repo or not jobs:
+        return jobs
+
+    active = [j for j in jobs if j.get("status") in ("queued", "rendering") and "github.com" in str(j.get("workflow_url", ""))]
+    if not active:
+        return jobs
+
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/render-video.yml/runs"
+    try:
+        with httpx.Client(timeout=12.0) as client:
+            resp = client.get(
+                url,
+                params={"per_page": "10"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+        if resp.status_code != 200:
+            return jobs
+        runs = resp.json().get("workflow_runs") or []
+    except Exception as exc:
+        log.warning("Failed to sync GitHub render runs: %s", exc)
+        return jobs
+
+    if not runs:
+        return jobs
+
+    changed = False
+    # Match active jobs (newest first) to recent workflow runs created at or near job creation
+    used_run_ids: set[int] = set()
+    for job in reversed(active):
+        job_created = str(job.get("created_at", ""))
+        matched_run = None
+        for run in runs:
+            rid = int(run.get("id", 0))
+            if rid in used_run_ids:
+                continue
+            run_created = str(run.get("created_at", ""))
+            # Run created at or slightly after job dispatch (ISO strings comparable in UTC)
+            if not job_created or run_created >= job_created[:16]:
+                matched_run = run
+                break
+        if matched_run is None:
+            continue
+        used_run_ids.add(int(matched_run.get("id", 0)))
+        run_status = str(matched_run.get("status", "")).lower()
+        conclusion = str(matched_run.get("conclusion") or "").lower()
+        html_url = str(matched_run.get("html_url") or job.get("workflow_url") or "")
+
+        if run_status == "completed":
+            if conclusion == "success":
+                job["status"] = "done"
+                if not job.get("qc_summary"):
+                    job["qc_summary"] = "Rendered & QC passed on GitHub Actions"
+            else:
+                job["status"] = "failed"
+                job["error"] = f"GitHub Actions run {conclusion or 'failed'}"
+            job["workflow_url"] = html_url
+            job["updated_at"] = _now_iso()
+            changed = True
+        elif run_status in ("queued", "in_progress") and html_url:
+            if job.get("workflow_url") != html_url:
+                job["workflow_url"] = html_url
+                job["updated_at"] = _now_iso()
+                changed = True
+
+    if changed:
+        _save_jobs(memory, jobs)
+    return jobs

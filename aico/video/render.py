@@ -233,6 +233,8 @@ def render_script_to_video(
             mood=plan.mood,
             width=cfg.width,
             height=cfg.height,
+            topic=plan.title or topic_or_script[:80],
+            wiki_topic=plan.wiki_topic,
         )
         # Compensate scene clip durations for xfade overlap so video duration matches audio cleanly
         xfade_dur = 0.22 if len(plan.scenes) > 1 else 0.0
@@ -272,6 +274,9 @@ def render_script_to_video(
             max_duration=max(95.0, total_audio_dur * 1.4),
             captions_path=ass_path,
         )
+        proc_count = sum(1 for c in credits if "procedural" in c.lower())
+        last_qc.metrics["real_visuals"] = len(credits) - proc_count
+        last_qc.metrics["procedural_visuals"] = proc_count
         log.info("Render attempt %d: %s", attempt, last_qc.summary_line())
         if last_qc.passed:
             return RenderResult(

@@ -13,7 +13,7 @@ VALID_VOICES = (
     "en_GB-alba-medium",
 )
 VALID_CAPTION_STYLES = ("karaoke", "bold", "minimal")
-VALID_VISUAL_SOURCES = ("auto", "pollinations", "wikimedia", "procedural")
+VALID_VISUAL_SOURCES = ("auto", "openverse", "wikimedia", "pollinations", "procedural")
 
 
 @dataclass
@@ -86,6 +86,7 @@ class ScriptPlan:
     hook: str
     mood: str
     scenes: list[Scene]
+    wiki_topic: str = ""
 
 
 @dataclass

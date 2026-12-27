@@ -173,3 +173,107 @@ def test_end_to_end_script_to_video_and_clipper_offline(tmp_path: Path, monkeypa
     assert len(clips) == 1
     assert clips[0].ok, f"Clipper QC failed: {clips[0].qc.summary_line()}"
     assert clips[0].output_path is not None and clips[0].output_path.is_file()
+
+
+def test_ass_title_fade_tag_uses_literal_backslash(tmp_path: Path) -> None:
+    words = [WordTiming(word="Mystery", start=0.0, end=0.8)]
+    ass = build_ass_subtitles(words, tmp_path / "fade.ass", title="Mary Celeste", style="karaoke")
+    text = ass.read_text(encoding="utf-8")
+    assert r"{\fad(200,400)}" in text
+    assert "\x0cad" not in text
+
+
+def test_visual_relevance_rejects_offtopic_portraits_and_fire_departments() -> None:
+    from aico.video.visuals import _CandidatePhoto, _crop_pollinations_watermark, _score_candidate
+    from PIL import Image
+
+    scene = Scene(
+        index=1,
+        narration="The FBI gathered marked twenty dollar bills and four parachutes.",
+        visual_prompt="stack of vintage twenty dollar bills under a desk lamp",
+        keywords=["twenty dollar bill", "cash", "money"],
+    )
+    john_money = _CandidatePhoto(
+        url="https://example.com/jm.jpg",
+        title="File:John Money (1996) (cropped).jpg",
+        description="Psychologist John Money in 1996",
+        categories="Living people|Psychologists from New Zealand",
+        credit="Wikimedia",
+        width=800,
+        height=1000,
+        source="wikimedia",
+    )
+    fire_dept = _CandidatePhoto(
+        url="https://example.com/fd.jpg",
+        title="File:LeFloreCountyMoneyVolFire.JPG",
+        description="Money Volunteer Fire Department in Leflore County, Mississippi",
+        categories="Fire stations in Mississippi",
+        credit="Wikimedia",
+        width=1200,
+        height=900,
+        source="wikimedia",
+    )
+    real_cash = _CandidatePhoto(
+        url="https://example.com/cash.jpg",
+        title="File:US twenty dollar bills stack.jpg",
+        description="Stack of United States twenty dollar bills cash currency",
+        categories="Banknotes of the United States",
+        credit="Wikimedia",
+        width=1200,
+        height=900,
+        source="wikimedia",
+    )
+
+    assert _score_candidate(john_money, scene, topic="D. B. Cooper") < 0
+    assert _score_candidate(fire_dept, scene, topic="D. B. Cooper") < 0
+    assert _score_candidate(real_cash, scene, topic="D. B. Cooper") >= 5.0
+
+    # Verify Pollinations watermark crop trims bottom 9%
+    raw_img = Image.new("RGB", (768, 1440), color=(40, 50, 60))
+    cropped = _crop_pollinations_watermark(raw_img)
+    assert cropped.width == 768
+    assert cropped.height < 1350
+
+
+def test_sync_github_render_status_flips_rendering_to_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+    from aico.video.jobs import sync_github_render_status, update_video_job
+
+    mem = MemoryStore(tmp_path / "sync.db")
+    job = enqueue_video_job(mem, kind="makevideo", payload="Mary Celeste", duration=40)
+    update_video_job(
+        mem,
+        job["id"],
+        status="rendering",
+        workflow_url="https://github.com/user/repo/actions/workflows/render-video.yml",
+    )
+
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "user/repo")
+
+    class _FakeResp:
+        status_code = 200
+        def json(self):
+            return {
+                "workflow_runs": [
+                    {
+                        "id": 999111,
+                        "status": "completed",
+                        "conclusion": "success",
+                        "created_at": "2099-01-01T00:00:00Z",
+                        "html_url": "https://github.com/user/repo/actions/runs/999111",
+                    }
+                ]
+            }
+
+    class _FakeClient:
+        def __init__(self, *a, **kw): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def get(self, *a, **kw): return _FakeResp()
+
+    monkeypatch.setattr(httpx, "Client", _FakeClient)
+    sync_github_render_status(mem)
+    updated = list_video_jobs(mem, limit=1)[-1]
+    assert updated["status"] == "done"
+    assert updated["workflow_url"].endswith("/runs/999111")

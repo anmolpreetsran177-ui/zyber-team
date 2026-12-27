@@ -19,6 +19,7 @@ from aico.video.jobs import (
     list_video_jobs,
     load_video_settings,
     parse_makevideo_args,
+    sync_github_render_status,
     update_video_job,
     update_video_setting,
 )
@@ -279,6 +280,7 @@ class TelegramBot:
         return f"Queued Video Job #{job['id']} for Telegram file_id {file_id}."
 
     def _video_status(self) -> str:
+        sync_github_render_status(self.company.memory)
         jobs = list_video_jobs(self.company.memory, limit=1)
         if not jobs:
             return "No video jobs yet. Start one with /makevideo <topic>."
@@ -300,6 +302,7 @@ class TelegramBot:
         return "\n".join(lines)
 
     def _video_queue(self) -> str:
+        sync_github_render_status(self.company.memory)
         jobs = list_video_jobs(self.company.memory, limit=10)
         if not jobs:
             return "Video queue is empty. Use /makevideo <topic> to start."

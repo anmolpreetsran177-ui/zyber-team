@@ -30,6 +30,14 @@ on:
         description: Caption style (karaoke, bold, minimal)
         required: false
         default: "karaoke"
+      visual_source:
+        description: Visual source (auto, openverse, wikimedia, pollinations, procedural)
+        required: false
+        default: "auto"
+      send_telegram:
+        description: Deliver finished MP4 to Telegram (true or false)
+        required: false
+        default: "true"
       chat_id:
         description: Telegram chat ID to deliver MP4 to (optional)
         required: false
@@ -78,13 +86,19 @@ jobs:
           DURATION: ${{ inputs.duration || '40' }}
           VOICE: ${{ inputs.voice || 'en_US-ryan-medium' }}
           CAPTION_STYLE: ${{ inputs.caption_style || 'karaoke' }}
+          VISUAL_SOURCE: ${{ inputs.visual_source || 'auto' }}
+          SEND_TELEGRAM: ${{ inputs.send_telegram || 'true' }}
           CHAT_ID: ${{ inputs.chat_id || '0' }}
         run: |
           mkdir -p out_videos
+          TG_FLAG=""
+          if [ "$SEND_TELEGRAM" = "true" ]; then
+            TG_FLAG="--send-telegram"
+          fi
           if [ "$KIND" = "clipvideo" ]; then
-            python -m aico video-clip "$PAYLOAD"               --output-dir out_videos               --job-id "$JOB_ID"               --chat-id "$CHAT_ID"               --send-telegram
+            python -m aico video-clip "$PAYLOAD" --output-dir out_videos --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
           else
-            python -m aico video-make "$PAYLOAD"               --duration "$DURATION"               --voice "$VOICE"               --caption-style "$CAPTION_STYLE"               --output "out_videos/zyber-short-${JOB_ID}.mp4"               --job-id "$JOB_ID"               --chat-id "$CHAT_ID"               --send-telegram
+            python -m aico video-make "$PAYLOAD" --duration "$DURATION" --voice "$VOICE" --caption-style "$CAPTION_STYLE" --visual-source "$VISUAL_SOURCE" --output "out_videos/zyber-short-${JOB_ID}.mp4" --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
           fi
       - name: Upload rendered MP4 artifact
         if: always()
