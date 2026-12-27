@@ -184,6 +184,8 @@ def test_ass_title_fade_tag_uses_literal_backslash(tmp_path: Path) -> None:
 
 
 def test_visual_relevance_rejects_offtopic_portraits_and_fire_departments() -> None:
+    pytest.importorskip("PIL")
+    pytest.importorskip("numpy")
     from aico.video.visuals import _CandidatePhoto, _crop_pollinations_watermark, _score_candidate
     from PIL import Image
 
