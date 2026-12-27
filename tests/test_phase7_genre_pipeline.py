@@ -1,3 +1,4 @@
+import pytest
 from aico.video.subject import archival_subject_reject, subject_candidates
 
 MARY = (
@@ -17,6 +18,7 @@ def test_subject_gate_rejects_loose_historical_matches():
 
 
 def test_finance_figures_only_from_script():
+    pytest.importorskip("PIL")
     from aico.video.finance_graphics import extract_figures
     figs = extract_figures("Imagine you invest one hundred dollars at ten percent a year.")
     labels = {f["label"] for f in figs}
@@ -36,6 +38,8 @@ def test_clip_silence_cut_helpers_keep_sync():
 
 
 def test_brand_name_column_and_cta_grammar():
+    pytest.importorskip("PIL")
+    pytest.importorskip("numpy")
     from aico.video.brand_graphics import _extract_scene_headline
     import inspect
     src = inspect.getsource(_extract_scene_headline)
