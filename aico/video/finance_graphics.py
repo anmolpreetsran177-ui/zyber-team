@@ -326,12 +326,12 @@ def render_finance_chart_scene(
     hf = _font(76)
     y = 470
     lines = _wrap_px(head, hf, width - 2 * safe - 16)
-    while len(lines) > 2 and hf.size > 56:
+    while len(lines) > 2 and hf.size > 44:
         hf = _font(hf.size - 6)
         lines = _wrap_px(head, hf, width - 2 * safe - 16)
-    for ln in lines[:3]:
+    for ln in lines[:4]:
         text((safe + 16, y), ln, hf, WHITE, role="title")
-        y += 88
+        y += int(hf.size * 1.16)
     d.line([(safe + 16, y + 8), (width - safe - 16, y + 8)], fill=(38, 52, 78), width=2)
 
     vals = series["values"]
@@ -344,7 +344,7 @@ def render_finance_chart_scene(
         return _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width, height, highlight_year, head)
     gx0, gy0, gx1, gy1 = 250, y + 150, width - safe - 30, 1150
     gy0 = max(gy0, 640)
-    panel = [safe - 30, 640, width - safe + 30, 1262]
+    panel = [safe - 30, max(640, int(y + 30 + 58)), width - safe + 30, 1262]
     if chart != "bar":
         d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
     else:
