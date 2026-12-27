@@ -1,10 +1,10 @@
 # Zyber Commercial AI Agency — Verified Status & Evidence Ledger
 
 **Updated:** 2026-12-27 (IST)  
-**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`), `backup-before-directive-v1` (`ba85a1a`), `backup-before-directive-p2` (`c2b1736`), `backup-before-directive-p3` (`d85bac3`)  
+**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`), `backup-before-directive-v1` (`ba85a1a`), `backup-before-directive-p2` (`c2b1736`), `backup-before-directive-p3` (`d85bac3`), `backup-before-directive-p4` (`3a6d2bc`)  
 **Live Dashboard & Portfolio:** https://anmolpreetsran177-ui.github.io/zyber-team/ (HTTP 200 verified)  
 **Budget Spent:** $0.00  
-**Unit Tests:** 115/115 passing locally (`pytest -q`); CI green on `main`.
+**Unit Tests:** 120/120 passing locally (`pytest -q`); CI green on `main`.
 
 ---
 
@@ -87,3 +87,22 @@
   - `1:1` (`test_1x1_product_footage_promo.mp4`): 35.6s, 15.63 MB, **QC 100/100 PASS**, 87.8% real footage.
   - `16:9` (`test_16x9_product_footage_promo.mp4`): 35.6s, 24.67 MB, **QC 100/100 PASS**, 87.8% real footage.
   - Live watermarked Telegram preview sent to owner chat `5430983955` (`ok: true`, `message_id: 22`, 2.67 MB).
+
+---
+
+## Phase 4 Engineering Directive — Caption/Sharpness Polish, Multi-Platform Exports, Reliability & 5-Video Benchmarks (2026-12-27)
+
+- **Backup Tag:** `backup-before-directive-p4` (`3a6d2bc`)
+- **RoastCraft (Demo 4) Frame-Review Fixes:**
+  - Upgraded ASS captions in `aico/video/captions.py` to phone-readable size (126px base / 108px min = 5.6–6.6% of 1920p in 9:16; 78px = 7.2% in 1:1; 76px = 7.0% in 16:9), lower-third safe zone (`MarginV=350` in 9:16, `110` in 1:1, `80` in 16:9), dark semi-opaque backdrop box (`BorderStyle=3`), and strict 2-line max.
+  - Added mandatory QC caption size, placement, contrast, and max-2-line gates (`audit_ass_readability` + `qc.py`) plus a client-footage sharpness QC gate (`<110.0` hard-fails).
+  - Raised footage `min_sharpness` to `110.0` + center-ROI sharpness, rejecting all blurry moka-pot shots and replacing Scene 4 with a crisp 4000×2662 CC0 coffee burr-grinder shot.
+  - Fixed `xfade` A/V sync drift in `aico/video/footage.py` and tightened domain-aware best-first shot matching. Re-rendered 9:16, 1:1, and 16:9 (100/100 across all 3; old renders backed up as `*_p3.*`).
+- **Multi-Platform Export System (`aico/video/platforms.py`, `docs/PLATFORMS.md`):**
+  - Presets, safe zones, character-limit-enforced metadata, and `mp4 + caption.txt + thumbnail.jpg + metadata.json` export bundles for YouTube Shorts, YouTube 16:9, Instagram Reels, TikTok, Facebook Reels, and LinkedIn.
+  - Telegram `/platforms` and `/export_platform <project_id> <platform|all> [mp4_path]` commands (strictly approval-gated; manual upload bundles for non-YouTube platforms; no unofficial automation).
+- **Reliability (`aico/video/reliability.py`, `aico/video/jobs.py`, `.github/workflows/render-video.yml`):**
+  - Exponential backoff retries, `job_id` concurrency group + idempotency deduplication, persistent `data` cache in `render-video.yml`, interrupted-job recovery, free-tier Gemini 429 & Actions minutes monitor (`/usage`), user-friendly error translator with secret redaction, and Telegram 50 MB auto-compression with GitHub Actions artifact URL fallback.
+- **5-Video Benchmark Suite (`docs/BENCHMARKS.md`):**
+  - Added **Demo 5: 1962 Alcatraz Escape** crime-mystery documentary (100/100, 9 FBI/Wikimedia PD/CC archival photos) and **Demo 6: Compound Interest Explainer** (98/100, 8 code-generated Pillow charts, 0 AI images), and compiled full before/after benchmark table for all 5 videos.
+- **Tests:** 120/120 passing (`pytest -q`). Zero published, zero spent.

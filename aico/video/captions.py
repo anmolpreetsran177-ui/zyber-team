@@ -294,19 +294,39 @@ def _group_words_into_safe_chunks(
 
 
 def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 1920) -> dict[str, Any]:
-    """Audit an ASS subtitle file for font size, outline contrast, line length, and dangling grammar chunks."""
+    """Audit an ASS subtitle file for mobile font size (6-8% in 9:16), safe lower-third placement,
+    strong box/outline contrast, max 2 lines, line length, and dangling grammar chunks."""
     if not ass_path.is_file():
-        return {"score": 100, "passed": True, "issues": [], "dangling_chunks": [], "max_line_chars": 0, "font_size": 0}
+        return {
+            "score": 100,
+            "passed": True,
+            "issues": [],
+            "dangling_chunks": [],
+            "max_line_chars": 0,
+            "font_size": 0,
+            "font_size_pct": 0.0,
+            "margin_v": 0,
+            "alignment": 2,
+            "border_style": 1,
+            "max_lines_per_event": 0,
+            "size_gate_passed": True,
+            "placement_gate_passed": True,
+            "contrast_gate_passed": True,
+            "max_lines_gate_passed": True,
+        }
 
     text = ass_path.read_text(encoding="utf-8", errors="replace")
     font_size = 0
     outline = 0.0
+    border_style = 1
+    alignment = 2
+    margin_v = 0
     primary_col = ""
     outline_col = ""
     for line in text.splitlines():
         if line.startswith(("Style: Caption,", "Style: Default,")):
             parts = line.split(",")
-            if len(parts) >= 18:
+            if len(parts) >= 22:
                 try:
                     font_size = int(float(parts[2]))
                 except ValueError:
@@ -314,15 +334,29 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
                 primary_col = parts[3].strip().upper()
                 outline_col = parts[5].strip().upper()
                 try:
+                    border_style = int(float(parts[15]))
+                except ValueError:
+                    pass
+                try:
                     outline = float(parts[16])
+                except ValueError:
+                    pass
+                try:
+                    alignment = int(float(parts[18]))
+                except ValueError:
+                    pass
+                try:
+                    margin_v = int(float(parts[21]))
                 except ValueError:
                     pass
             break
 
-    # Extract unique caption chunks from Default Dialogue lines (ignoring TitleCard)
+    # Extract unique caption chunks from Caption/Default Dialogue lines (ignoring TitleCard)
     seen_chunks: list[str] = []
     seen_set: set[str] = set()
     max_line_chars = 0
+    max_lines_per_event = 0
+    min_override_fs = font_size
     for line in text.splitlines():
         if not line.startswith("Dialogue:"):
             continue
@@ -330,12 +364,21 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
         if len(parts) < 10 or parts[3].strip() not in ("Caption", "Default"):
             continue
         raw_txt = parts[9]
-        # Strip ASS override tags {...}
+        for m in re.finditer(r"\\fs(\d+(?:\.\d+)?)", raw_txt):
+            try:
+                ov = int(float(m.group(1)))
+                if ov > 0 and (min_override_fs == 0 or ov < min_override_fs):
+                    min_override_fs = ov
+            except ValueError:
+                pass
         clean_lines = [re.sub(r"\{[^}]*\}", "", seg).strip() for seg in raw_txt.split("\\N")]
-        for cl in clean_lines:
+        non_empty_lines = [cl for cl in clean_lines if cl]
+        if len(non_empty_lines) > max_lines_per_event:
+            max_lines_per_event = len(non_empty_lines)
+        for cl in non_empty_lines:
             if len(cl) > max_line_chars:
                 max_line_chars = len(cl)
-        chunk_plain = re.sub(r"\s+", " ", " ".join(cl for cl in clean_lines if cl)).strip()
+        chunk_plain = re.sub(r"\s+", " ", " ".join(non_empty_lines)).strip()
         if chunk_plain and chunk_plain not in seen_set:
             seen_set.add(chunk_plain)
             seen_chunks.append(chunk_plain)
@@ -344,18 +387,70 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
     issues: list[str] = []
     score = 100
 
-    min_font = 34 if width > height else 38
-    if font_size and font_size < min_font:
-        issues.append(f"caption font too small ({font_size}px < {min_font}px)")
-        score -= 15
-    if outline < 2.0:
-        issues.append(f"caption outline/contrast too weak (outline={outline})")
-        score -= 12
-    if primary_col and outline_col and primary_col == outline_col:
-        issues.append("caption primary and outline colors are identical (zero contrast)")
-        score -= 25
+    eff_font = min_override_fs if (min_override_fs and font_size) else font_size
+    font_size_pct = round((eff_font / float(max(1, height))) * 100.0, 2) if eff_font else 0.0
 
-    max_allowed_line = 30 if width > height else 22
+    # 1. Size gate: 9:16 requires >=5.5% of frame height (~6-8% target, >=106px on 1920p); 1:1 & 16:9 require >=5.0%
+    if height > width:
+        min_pct, max_pct = 5.5, 9.5
+        min_mv, max_mv = 240, 620  # lower third above Shorts/Reels/TikTok bottom UI, never mid-frame
+        max_allowed_line = 20
+    elif width == height:
+        min_pct, max_pct = 5.0, 10.0
+        min_mv, max_mv = 70, 280
+        max_allowed_line = 22
+    else:
+        min_pct, max_pct = 5.0, 10.0
+        min_mv, max_mv = 50, 240
+        max_allowed_line = 30
+
+    size_gate_passed = True
+    if eff_font > 0 and font_size_pct < min_pct:
+        size_gate_passed = False
+        issues.append(
+            f"caption font too small for phone readability ({eff_font}px = {font_size_pct:.1f}% of {height}px < {min_pct:.1f}% min)"
+        )
+        score -= 22
+    elif eff_font > 0 and font_size_pct > max_pct:
+        size_gate_passed = False
+        issues.append(f"caption font oversized ({eff_font}px = {font_size_pct:.1f}% > {max_pct:.1f}%)")
+        score -= 12
+
+    # 2. Safe-area lower-third placement gate (reject mid-frame or buried under bottom platform UI)
+    placement_gate_passed = True
+    if font_size > 0:
+        if alignment != 2:
+            placement_gate_passed = False
+            issues.append(f"caption alignment={alignment} is not bottom-center lower-third (expected 2)")
+            score -= 18
+        elif margin_v < min_mv or margin_v > max_mv:
+            placement_gate_passed = False
+            where = "buried in bottom platform UI" if margin_v < min_mv else "too high / mid-frame"
+            issues.append(
+                f"caption vertical placement unsafe ({where}: MarginV={margin_v}, safe range {min_mv}-{max_mv})"
+            )
+            score -= 18
+
+    # 3. Contrast gate (strong outline or dark backdrop box)
+    contrast_gate_passed = True
+    if font_size > 0:
+        has_strong_box = border_style == 3 and outline >= 6.0
+        has_strong_outline = border_style == 1 and outline >= 4.0
+        if not (has_strong_box or has_strong_outline):
+            contrast_gate_passed = False
+            issues.append(f"caption outline/box contrast too weak (BorderStyle={border_style}, Outline={outline})")
+            score -= 15
+        if primary_col and outline_col and primary_col == outline_col:
+            contrast_gate_passed = False
+            issues.append("caption primary and outline colors are identical (zero contrast)")
+            score -= 25
+
+    # 4. Max 2 lines gate
+    max_lines_gate_passed = max_lines_per_event <= 2
+    if not max_lines_gate_passed:
+        issues.append(f"caption exceeds 2-line maximum ({max_lines_per_event} lines)")
+        score -= 18
+
     if max_line_chars > max_allowed_line:
         issues.append(f"caption line too long ({max_line_chars} chars > {max_allowed_line})")
         score -= min(20, (max_line_chars - max_allowed_line) * 4)
@@ -366,7 +461,14 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
         score -= min(30, len(dangling_chunks) * 10)
 
     score = max(0, min(100, score))
-    passed = score >= 75 and len(dangling_chunks) == 0 and (not primary_col or primary_col != outline_col)
+    passed = (
+        score >= 75
+        and size_gate_passed
+        and placement_gate_passed
+        and contrast_gate_passed
+        and max_lines_gate_passed
+        and len(dangling_chunks) == 0
+    )
     return {
         "score": score,
         "passed": passed,
@@ -374,6 +476,16 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
         "dangling_chunks": dangling_chunks,
         "max_line_chars": max_line_chars,
         "font_size": font_size,
+        "effective_font_size": eff_font,
+        "font_size_pct": font_size_pct,
+        "margin_v": margin_v,
+        "alignment": alignment,
+        "border_style": border_style,
+        "max_lines_per_event": max_lines_per_event,
+        "size_gate_passed": size_gate_passed,
+        "placement_gate_passed": placement_gate_passed,
+        "contrast_gate_passed": contrast_gate_passed,
+        "max_lines_gate_passed": max_lines_gate_passed,
         "chunk_count": len(seen_chunks),
     }
 
@@ -407,18 +519,19 @@ def _compute_safe_font_size(
     base_font_size: int,
     safe_width_px: int,
     active_scale: float = 1.06,
+    min_font_size: int = 54,
 ) -> int:
-    """Auto-shrink font size if any rendered line would exceed safe_width_px."""
+    """Auto-shrink font size if any rendered line would exceed safe_width_px, respecting mobile legibility floor."""
     max_line_len = max(
         (len(" ".join(words_upper[i] for i in line)) for line in lines if line),
         default=1,
     )
-    # Bold uppercase sans-serif averages ~0.64 * font_size px per character (+ outline/active pop)
-    estimated_px = max_line_len * base_font_size * 0.66 * active_scale
+    # Bold uppercase sans-serif averages ~0.62 * font_size px per character (+ box/active pop)
+    estimated_px = max_line_len * base_font_size * 0.62 * active_scale
     if estimated_px <= safe_width_px:
         return base_font_size
     shrunk = int(base_font_size * (safe_width_px / max(1.0, estimated_px)))
-    return max(38, min(base_font_size, shrunk))
+    return max(min_font_size, min(base_font_size, shrunk))
 
 
 def build_ass_subtitles(
@@ -430,46 +543,67 @@ def build_ass_subtitles(
     width: int = 1080,
     height: int = 1920,
     words_per_chunk: int = 3,
+    margin_v_override: int | None = None,
 ) -> Path:
-    """Write a broadcast-grade ASS subtitle file with active-word highlighting and safe width wrapping."""
+    """Write a phone-readable ASS subtitle file (~6-8% of frame height in 9:16, lower-third safe zone,
+    strong semi-opaque backdrop box contrast, max 2 lines, active-word karaoke highlight)."""
     font = discover_bold_font()
-    # ASS colors are &HAABBGGRR: Gold/Amber highlight = &H004FD5FF, White = &H00FFFFFF, Black outline = &H00000000
+    # ASS colors are &HAABBGGRR: Gold/Amber highlight = &H004FD5FF, White = &H00FFFFFF,
+    # Semi-opaque dark box = &H4D000000 (~70% opaque black)
     if width > height:
-        # 16:9 landscape (YouTube long-form / documentary)
-        font_size = 56 if style != "minimal" else 46
-        outline = 4 if style != "minimal" else 3
-        margin_lr = 110
-        margin_v = 95
-        title_font = 46
-        title_margin_v = 64
-        title_wrap = 34
-        words_per_chunk = max(words_per_chunk, 5)
-        max_chunk_chars = 36
-        max_line_chars = 26
+        # 16:9 landscape (1920x1080): ~7.0% of 1080px height
+        font_size = 76 if style != "minimal" else 64
+        min_font = 60
+        border_style = 3
+        outline = 11 if style != "minimal" else 9
+        outline_col = "&H4D000000"
+        margin_l = 120
+        margin_r = 120
+        margin_v = 80
+        title_font = 52
+        title_margin_v = 60
+        title_wrap = 32
+        words_per_chunk = max(words_per_chunk, 4)
+        max_chunk_chars = 32
+        max_line_chars = 22
     elif width == height:
-        # 1:1 square
-        font_size = 60 if style != "minimal" else 50
-        outline = 5 if style != "minimal" else 3
-        margin_lr = 85
-        margin_v = 130
-        title_font = 46
-        title_margin_v = 80
-        title_wrap = 22
-        max_chunk_chars = 24
-        max_line_chars = 18
-    else:
-        # 9:16 vertical (Shorts / Reels / TikTok) — 1080px wide with 90px L/R margins => 900px safe zone
-        font_size = 64 if style != "minimal" else 54
-        outline = 5 if style != "minimal" else 4
-        margin_lr = 90
-        margin_v = 350  # Cleanly above YouTube Shorts / Reels bottom controls
+        # 1:1 square (1080x1080): ~7.2% of 1080px height
+        font_size = 78 if style != "minimal" else 66
+        min_font = 60
+        border_style = 3
+        outline = 11 if style != "minimal" else 9
+        outline_col = "&H4D000000"
+        margin_l = 65
+        margin_r = 65
+        margin_v = 110
         title_font = 50
+        title_margin_v = 72
+        title_wrap = 20
+        max_chunk_chars = 20
+        max_line_chars = 14
+    else:
+        # 9:16 vertical (1080x1920): 126px = 6.56% of frame height (within 6-8% phone-readable target)
+        # MarginV=350 sits cleanly in lower third above Shorts/Reels/TikTok bottom UI (not mid-frame)
+        # MarginR=110 clears right-side platform action icons
+        font_size = 126 if style != "minimal" else 112
+        min_font = 108
+        border_style = 3
+        outline = 14 if style != "minimal" else 11
+        outline_col = "&H4D000000"
+        margin_l = 80
+        margin_r = 110
+        margin_v = 350
+        title_font = 58
         title_margin_v = 145
-        title_wrap = 19
-        max_chunk_chars = 22
-        max_line_chars = 16
+        title_wrap = 18
+        words_per_chunk = min(words_per_chunk, 3)
+        max_chunk_chars = 18
+        max_line_chars = 12
 
-    safe_width_px = max(320, width - 2 * margin_lr)
+    if margin_v_override is not None:
+        margin_v = int(margin_v_override)
+
+    safe_width_px = max(320, width - margin_l - margin_r)
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -480,8 +614,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,{font},{font_size},&H00FFFFFF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,{outline},3,2,{margin_lr},{margin_lr},{margin_v},1
-Style: TitleCard,{font},{title_font},&H004FD5FF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,1,0,1,5,3,8,{margin_lr},{margin_lr},{title_margin_v},1
+Style: Caption,{font},{font_size},&H00FFFFFF,&H004FD5FF,{outline_col},&H80000000,-1,0,0,0,100,100,1,0,{border_style},{outline},0,2,{margin_l},{margin_r},{margin_v},1
+Style: TitleCard,{font},{title_font},&H004FD5FF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,1,0,1,5,3,8,{margin_l},{margin_r},{title_margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -527,13 +661,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             base_font_size=font_size,
             safe_width_px=safe_width_px,
             active_scale=1.06 if style == "karaoke" else 1.0,
+            min_font_size=min_font,
         )
         fs_prefix = f"{{\\fs{eff_fs}}}" if eff_fs < font_size else ""
 
         if style == "karaoke":
             for active_idx, active_w in enumerate(chunk):
                 seg_start = active_w.start
-                seg_end = chunk[active_idx + 1].start if active_idx + 1 < len(chunk) else active_w.end
+                seg_end = max(seg_start + 0.04, chunk[active_idx + 1].start - 0.01) if active_idx + 1 < len(chunk) else active_w.end
                 if seg_end <= seg_start + 0.02:
                     seg_end = seg_start + 0.08
                 rendered_lines: list[str] = []

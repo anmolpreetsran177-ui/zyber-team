@@ -417,6 +417,19 @@ def _run_creative_qc(
                         if abs(idx_b - idx_a) == 1:
                             consecutive_dups.append((idx_a, idx_b))
 
+        # 5b2. Client-footage sharpness gate (reject blurry product shots < 110.0 Laplacian variance)
+        blurry_footage_scenes: list[str] = []
+        for s in scenes:
+            va = s.visual_audit or {}
+            if str(va.get("source", "")).startswith("client_footage"):
+                sh = va.get("sharpness")
+                if sh is not None and float(sh) < 110.0:
+                    blurry_footage_scenes.append(f"S{s.index}(sharp={float(sh):.1f})")
+        if blurry_footage_scenes:
+            issues.append(f"blurry client footage shot(s) < 110.0 sharpness: {', '.join(blurry_footage_scenes)}")
+            score -= min(30, len(blurry_footage_scenes) * 15)
+            hard_fail = True
+
         # 5c. Client-footage real-footage share gate (>=70% real footage, graphics <=30% screen time)
         if client_footage_count > 0:
             f_share_time = round(client_footage_duration / max(0.1, total_scene_duration), 3)
@@ -489,6 +502,10 @@ def _run_creative_qc(
         metrics["caption_readability_score"] = caption_readability_score
         metrics["dangling_caption_chunks"] = cap_audit["dangling_chunks"]
         metrics["caption_max_line_chars"] = cap_audit["max_line_chars"]
+        metrics["caption_font_size"] = cap_audit.get("effective_font_size", cap_audit.get("font_size", 0))
+        metrics["caption_font_size_pct"] = cap_audit.get("font_size_pct", 0.0)
+        metrics["caption_margin_v"] = cap_audit.get("margin_v", 0)
+        metrics["caption_max_lines"] = cap_audit.get("max_lines_per_event", 0)
         if cap_audit["issues"]:
             issues.extend(cap_audit["issues"])
             score -= max(0, (100 - caption_readability_score) // 2)

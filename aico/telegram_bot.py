@@ -219,6 +219,12 @@ class TelegramBot:
             return self._approve_final(arg, chat_id=chat_id)
         if cmd == "/delivery_history":
             return self._delivery_history(arg)
+        if cmd == "/platforms":
+            return self._platforms()
+        if cmd == "/export_platform":
+            return self._export_platform(arg)
+        if cmd == "/usage":
+            return self._usage()
         if cmd == "/goal":
             try:
                 cleaned = validate_goal(arg, self.company.settings.max_goal_chars)
@@ -956,6 +962,86 @@ class TelegramBot:
                 f"{r['delivery_method']} ({mb:.1f} MB) | ref={r['delivery_ref']} | {r['delivered_at']}"
             )
         return "\n".join(lines)
+
+    def _platforms(self) -> str:
+        from aico.video.platforms import PLATFORM_PRESETS
+
+        lines = ["Supported Multi-Platform Export Presets ($0, policy-compliant, approval-gated):"]
+        for key, p in PLATFORM_PRESETS.items():
+            mode = "OAuth API (approval-gated)" if p.auto_publish_supported else "Manual bundle (approval-gated)"
+            lines.append(
+                f"• {key} ({p.display_name}): {p.aspect_ratio} {p.width}x{p.height}, max {p.max_duration_sec}s, {mode}"
+            )
+        lines.append("Use /export_platform <project_id> <platform|all> [mp4_path] to build export bundles.")
+        return "\n".join(lines)
+
+    def _export_platform(self, arg: str) -> str:
+        from aico.agency.clients import get_project
+        from aico.approvals import request_approval
+        from aico.video.platforms import PLATFORM_PRESETS, export_platform_bundle, resolve_platform
+
+        parts = arg.split(None, 2)
+        if len(parts) < 2:
+            return (
+                "Usage: /export_platform <project_id> <platform|all> [mp4_path]\n"
+                "Platforms: youtube_shorts, youtube_long, instagram_reels, tiktok, facebook_reels, linkedin, or all"
+            )
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            return "Project ID must be an integer."
+        proj = get_project(self.company.memory, pid)
+        if not proj:
+            return f"Project #{pid} not found."
+
+        plat_arg = parts[1].strip().lower()
+        targets = list(PLATFORM_PRESETS.keys()) if plat_arg == "all" else [resolve_platform(plat_arg).key]
+        src_str = parts[2].strip() if len(parts) >= 3 else str(proj.get("delivery_path") or "")
+        src_path = Path(src_str)
+        if not src_str or not src_path.is_file():
+            return f"Source MP4 not found at '{src_str}'. Pass an existing MP4 path as the 3rd argument."
+
+        out_root = Path("data/exports") / f"project_{pid}"
+        bundles = []
+        for pkey in targets:
+            b = export_platform_bundle(
+                src_path,
+                pkey,
+                out_root,
+                title=str(proj.get("title") or f"Project {pid}"),
+                hook=str(proj.get("title") or ""),
+                summary=str(proj.get("notes") or ""),
+                niche=str(proj.get("service_type") or ""),
+            )
+            bundles.append(b)
+
+        req = request_approval(
+            self.company.memory,
+            category="publishing",
+            action_type="publish_platform_export",
+            summary=f"Approve publishing/delivery of {len(bundles)} platform export bundle(s) for Project #{pid}",
+            payload={"project_id": pid, "platforms": targets, "bundle_dirs": [str(b.bundle_dir) for b in bundles]},
+            requested_by="telegram_bot",
+        )
+        lines = [f"Exported {len(bundles)} platform bundle(s) for Project #{pid} (Approval Gate #{req.id} pending — nothing published):"]
+        for b in bundles:
+            lines.append(f"• {b.platform}: {b.video_path} ({b.size_mb:.1f} MB, {b.duration_sec:.1f}s) + caption.txt + thumbnail.jpg")
+        return "\n".join(lines)
+
+    def _usage(self) -> str:
+        from aico.video.jobs import recover_interrupted_jobs
+        from aico.video.reliability import UsageMonitor
+
+        recovered = recover_interrupted_jobs(self.company.memory)
+        s = UsageMonitor(self.company.memory).summary()
+        return (
+            f"Zyber Free-Tier Usage ({s['month']}):\n"
+            f"• Gemini calls: {s['gemini_calls']} (429 rate-limits: {s['gemini_429_count']}, cooling down: {s['gemini_cooling_down']})\n"
+            f"• GitHub Actions est: {s['actions_minutes_est']:.1f} min ({s['actions_budget_pct']:.1f}% of 2,000 min private-repo free tier; public repos unlimited)\n"
+            f"• Renders: started={s['renders_started']}, ok={s['renders_succeeded']}, failed={s['renders_failed']}, recovered={s['renders_recovered']}\n"
+            f"• Interrupted jobs recovered this check: {len(recovered)}"
+        )
+
 
     def _status(self) -> str:
         counts = self.company.memory.counts()

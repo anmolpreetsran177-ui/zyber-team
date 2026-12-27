@@ -50,6 +50,11 @@ on:
 permissions:
   contents: read
 
+# Prevent duplicate concurrent execution of the same job_id
+concurrency:
+  group: render-video-job-${{ inputs.job_id != '0' && inputs.job_id || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -67,6 +72,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-liberation
+      - name: Restore persistent job state & usage cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: aico-state-render-${{ github.run_id }}
+          restore-keys: |
+            aico-state-render-
+            aico-state-
       - name: Restore AI voice & Whisper model cache
         uses: actions/cache@v4
         with:
@@ -105,6 +118,12 @@ jobs:
           else
             python -m aico video-make "$PAYLOAD" --duration "$DURATION" --voice "$VOICE" --caption-style "$CAPTION_STYLE" --visual-source "$VISUAL_SOURCE" --aspect-ratio "$ASPECT_RATIO" --output "out_videos/zyber-short-${JOB_ID}.mp4" --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
           fi
+      - name: Save persistent job state & usage cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: aico-state-render-${{ github.run_id }}
       - name: Upload rendered MP4 artifact
         if: always()
         uses: actions/upload-artifact@v4

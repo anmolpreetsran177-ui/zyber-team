@@ -374,7 +374,7 @@ def analyze_shot_quality(
     keyframe_dir: Path,
     *,
     shot_index: int = 0,
-    min_sharpness: float = 35.0,
+    min_sharpness: float = 110.0,
     min_brightness: float = 24.0,
     max_brightness: float = 240.0,
     max_dark_ratio: float = 0.72,
@@ -441,6 +441,7 @@ def analyze_shot_quality(
         )
 
     sharpness_vals: list[float] = []
+    center_sharp_vals: list[float] = []
     brightness_vals: list[float] = []
     dark_ratios: list[float] = []
     grays: list[Any] = []
@@ -452,10 +453,15 @@ def analyze_shot_quality(
         g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
         grays.append(g)
         sharpness_vals.append(float(cv2.Laplacian(g, cv2.CV_64F).var()))
+        sh, sw = g.shape[:2]
+        y0, y1 = int(sh * 0.20), max(int(sh * 0.80), int(sh * 0.20) + 8)
+        x0, x1 = int(sw * 0.20), max(int(sw * 0.80), int(sw * 0.20) + 8)
+        center_sharp_vals.append(float(cv2.Laplacian(g[y0:y1, x0:x1], cv2.CV_64F).var()))
         brightness_vals.append(float(g.mean()))
         dark_ratios.append(float((g < 16).mean()))
 
     sharpness = float(np.median(sharpness_vals))
+    center_sharpness = float(np.median(center_sharp_vals))
     brightness = float(np.mean(brightness_vals))
     dark_ratio = float(np.max(dark_ratios))
 
@@ -491,6 +497,8 @@ def analyze_shot_quality(
         reasons.append(f"overexposed (luma={brightness:.1f})")
     if sharpness < min_sharpness:
         reasons.append(f"blurry (sharpness={sharpness:.1f} < {min_sharpness})")
+    elif center_sharpness < min_sharpness * 0.60:
+        reasons.append(f"blurry subject center (center_sharp={center_sharpness:.1f} < {min_sharpness * 0.60:.1f})")
     if shakiness_score > max_shakiness:
         reasons.append(f"shaky/erratic motion (shakiness={shakiness_score:.2f})")
 
@@ -543,7 +551,7 @@ def ingest_project_media(
     work_dir: Path,
     *,
     max_shots_per_file: int = 4,
-    min_sharpness: float = 35.0,
+    min_sharpness: float = 110.0,
 ) -> tuple[list[CandidateShot], list[CandidateShot]]:
     """Ingest client media items: probe, detect shots, score quality, and deduplicate."""
     kf_dir = work_dir / "keyframes"
@@ -686,44 +694,65 @@ def match_shots_to_scenes(
                 # Stop hammering on 429/error; remaining shots use filename/metadata/order
                 rate_limited = True
 
+    # Domain-group mismatch matrix: prevent e.g. roasting drum appearing over grinding/brewing/cup lines
+    _DOMAIN_GROUPS: list[tuple[set[str], set[str]]] = [
+        ({"roast", "roasted", "roasting", "roastery", "drum", "kaffe", "ystad"}, {"grind", "ground", "grinding", "moka", "stovetop", "percolator", "siphon", "espresso", "latte", "sugar", "pour"}),
+        ({"cherry", "cherries", "fruits", "ripen", "branch", "harvest", "tree", "karnataka"}, {"espresso", "latte", "cup", "sugar", "machine", "dispensing", "roastery"}),
+        ({"sorter", "sorting", "sorted", "unripe", "discarded"}, {"espresso", "latte", "cup", "sugar", "pour", "brewing", "stovetop", "percolator"}),
+        ({"sugar", "sweetness", "falling", "raw"}, {"roast", "roastery", "sorter", "cherries", "harvest", "grinding"}),
+        ({"espresso", "portafilter", "crema", "extraction"}, {"sorter", "cherries", "harvest", "sugar", "roastery"}),
+    ]
+
+    def _pair_score(s_pos: int, scene: Scene, sh_pos: int, shot: CandidateShot, used_files: set[str]) -> float:
+        scene_text = f"{scene.narration} {scene.visual_prompt} {' '.join(scene.keywords)}"
+        scene_tokens = _tokenize(scene_text)
+        # Weight visual_prompt + keywords higher than generic narration words
+        focus_tokens = _tokenize(f"{scene.visual_prompt} {' '.join(scene.keywords)}")
+        shot_meta = f"{shot.media_path.stem.replace('_', ' ')} {shot.source_notes} {shot.description}"
+        shot_tokens = _tokenize(shot_meta)
+
+        overlap = len(scene_tokens & shot_tokens)
+        focus_overlap = len(focus_tokens & shot_tokens)
+
+        mismatch_pen = 0.0
+        for grp_a, grp_b in _DOMAIN_GROUPS:
+            if (shot_tokens & grp_a) and (focus_tokens & grp_b) and not (focus_tokens & grp_a):
+                mismatch_pen -= 6.5
+            if (shot_tokens & grp_b) and (focus_tokens & grp_a) and not (focus_tokens & grp_b):
+                mismatch_pen -= 5.0
+
+        file_penalty = 0.0 if str(shot.media_path) not in used_files else -14.0
+        order_dist = abs((s_pos / float(n_scenes)) - (sh_pos / float(n_shots)))
+        order_bonus = (1.0 - order_dist) * 0.8
+        quality_bonus = (shot.quality_score / 100.0) * 1.5
+        video_bonus = 0.6 if shot.media_type == "video" else 0.0
+        return overlap * 2.5 + focus_overlap * 2.5 + mismatch_pen + file_penalty + order_bonus + quality_bonus + video_bonus
+
     assigned: dict[int, CandidateShot] = {}
     used_shot_ids: set[str] = set()
     used_files: set[str] = set()
+    remaining_scenes = list(enumerate(scenes))
 
     n_scenes = max(1, len(scenes))
     n_shots = max(1, len(usable_shots))
 
-    for s_pos, scene in enumerate(scenes):
-        scene_text = f"{scene.narration} {scene.visual_prompt} {' '.join(scene.keywords)}"
-        scene_tokens = _tokenize(scene_text)
-
-        best_shot: CandidateShot | None = None
-        best_score = -1e9
-
-        for sh_pos, shot in enumerate(usable_shots):
-            if shot.shot_id in used_shot_ids:
-                continue
-            shot_meta = f"{shot.media_path.stem.replace('_', ' ')} {shot.source_notes} {shot.description}"
-            shot_tokens = _tokenize(shot_meta)
-            overlap = len(scene_tokens & shot_tokens)
-
-            # Prefer distinct source files first so every scene feels visually fresh
-            file_penalty = 0.0 if str(shot.media_path) not in used_files else -3.5
-            # Slight sequential order affinity when keywords tie
-            order_dist = abs((s_pos / float(n_scenes)) - (sh_pos / float(n_shots)))
-            order_bonus = (1.0 - order_dist) * 1.2
-            quality_bonus = (shot.quality_score / 100.0) * 1.5
-            video_bonus = 0.6 if shot.media_type == "video" else 0.0
-
-            total_score = overlap * 3.0 + file_penalty + order_bonus + quality_bonus + video_bonus
-            if total_score > best_score:
-                best_score = total_score
-                best_shot = shot
-
-        if best_shot is not None:
-            assigned[scene.index] = best_shot
-            used_shot_ids.add(best_shot.shot_id)
-            used_files.add(str(best_shot.media_path))
+    # Best-first global assignment: lock highest-confidence semantic matches first so exact shots aren't stolen
+    while remaining_scenes:
+        best_tuple: tuple[float, int, Scene, CandidateShot] | None = None
+        for s_pos, scene in remaining_scenes:
+            for sh_pos, shot in enumerate(usable_shots):
+                if shot.shot_id in used_shot_ids:
+                    continue
+                sc = _pair_score(s_pos, scene, sh_pos, shot, used_files)
+                if best_tuple is None or sc > best_tuple[0]:
+                    best_tuple = (sc, s_pos, scene, shot)
+        if best_tuple is None:
+            break
+        _, chosen_pos, chosen_scene, chosen_shot = best_tuple
+        assigned[chosen_scene.index] = chosen_shot
+        used_shot_ids.add(chosen_shot.shot_id)
+        used_files.add(str(chosen_shot.media_path))
+        remaining_scenes = [(p, s) for p, s in remaining_scenes if p != chosen_pos]
 
     return assigned
 
@@ -1137,6 +1166,8 @@ def render_product_footage_video(
     matched = match_shots_to_scenes(footage_scenes, usable_shots, gemini_api_key=gemini_api_key)
 
     # 4. Render each scene clip with smart reframing (9:16 / 1:1 / 16:9)
+    # Pad each non-final clip by +xfade_dur so xfade overlap keeps exact A/V & caption sync with voiceover spans
+    xfade_dur = 0.25 if len(plan.scenes) > 1 else 0.0
     clips_dir = wdir / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
     clip_paths: list[Path] = []
@@ -1145,6 +1176,8 @@ def render_product_footage_video(
 
     for idx, scene in enumerate(plan.scenes):
         is_last = idx == len(plan.scenes) - 1
+        extra_pad = xfade_dur if not is_last else 0.15
+        render_dur = round(float(scene.duration) + extra_pad, 3)
         clip_out = clips_dir / f"scene_{scene.index:02d}.mp4"
         if is_last and len(plan.scenes) >= 2:
             cta_png = clips_dir / f"scene_{scene.index:02d}_cta.png"
@@ -1175,9 +1208,12 @@ def render_product_footage_video(
                 "brand_meta": {"rendered_headline": brand.cta_text, "illustration_type": "cta_card"},
             }
             scene.source_credit = f"{brand.brand_name} Branded CTA Card"
+            orig_dur = scene.duration
+            scene.duration = render_dur
             _render_scene_clip(
                 scene, clip_out, width=cfg.width, height=cfg.height, fps=cfg.fps, is_last=True
             )
+            scene.duration = orig_dur
             credits.append(scene.source_credit)
         else:
             shot = matched.get(scene.index)
@@ -1187,7 +1223,7 @@ def render_product_footage_video(
                 )
             render_reframed_shot_clip(
                 shot,
-                scene.duration,
+                render_dur,
                 clip_out,
                 width=cfg.width,
                 height=cfg.height,
@@ -1233,10 +1269,9 @@ def render_product_footage_video(
             credits.append(scene.source_credit)
 
         clip_paths.append(clip_out)
-        clip_durs.append(scene.duration)
+        clip_durs.append(render_dur)
 
     # 5. Concatenate with smooth FFmpeg xfade transitions
-    xfade_dur = 0.25 if len(clip_paths) > 1 else 0.0
     silent_mp4 = wdir / "video_silent.mp4"
     _concat_with_xfade(clip_paths, clip_durs, silent_mp4, xfade_dur=xfade_dur)
 
