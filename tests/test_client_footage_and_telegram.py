@@ -178,6 +178,7 @@ def test_brand_cta_card_and_preview_watermark(tmp_path: Path) -> None:
 
 
 def test_qc_client_footage_share_and_repeat_gates(tmp_path: Path) -> None:
+    pytest.importorskip("numpy")
     good_scenes = [
         Scene(
             index=i, narration=f"Fresh specialty coffee step {i} crafted daily.", visual_prompt="coffee",
