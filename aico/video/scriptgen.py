@@ -76,7 +76,8 @@ def _split_into_scenes(text: str, mood: str, target_scenes: int) -> ScriptPlan:
 
 def _fallback_crime_or_topic_plan(topic: str, duration: int, mood: str) -> ScriptPlan:
     clean_topic = topic.strip().rstrip(".")
-    if mood == "mystery" and len(clean_topic.split()) <= 18:
+    _cooper = any(k in clean_topic.lower() for k in ("cooper", "norjak"))
+    if mood == "mystery" and _cooper and len(clean_topic.split()) <= 18:
         raw_scenes = [
             (
                 "In 1971, a man in a dark suit vanished from mid-air with two hundred thousand dollars.",

@@ -1238,6 +1238,7 @@ def acquire_scene_visuals(
     wiki_topic: str = "",
     verify_vision: bool = True,
     max_card_ratio: float | None = None,
+    stored_brand: dict | None = None,
 ) -> list[str]:
     """Fetch or generate visuals for each scene with hard semantic, era, pHash, source-key, and commercial license gates."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1257,6 +1258,8 @@ def acquire_scene_visuals(
     full_story_text = f"{topic} {wiki_topic} " + " ".join(s.narration for s in scenes)
     era = detect_story_era(full_story_text)
     promo_mode = source == "brand" or (source == "auto" and is_promo_or_brand_topic(topic, scenes))
+    if stored_brand and source in ("auto", "brand"):
+        promo_mode = True
     log.info("Detected story era: %s | promo_brand_mode=%s", era.label, promo_mode)
 
     # Build separated pools upfront: curated Wikipedia + Commons Category archival photos vs Openverse
@@ -1296,6 +1299,33 @@ def acquire_scene_visuals(
 
     clean_topic = _clean_wiki_search_query(wiki_topic or topic)
     brand_profile = extract_brand_profile(topic, scenes) if promo_mode else None
+    if stored_brand:
+        from dataclasses import replace as _dc_replace
+
+        def _hex(v, fallback):
+            try:
+                v = str(v).lstrip("#")
+                return tuple(int(v[i:i + 2], 16) for i in (0, 2, 4))
+            except Exception:
+                return fallback
+
+        if brand_profile is None:
+            brand_profile = extract_brand_profile(topic or "brand", scenes)
+        base = brand_profile
+        bg = _hex(stored_brand.get("bg_color"), base.bg_dark)
+        brand_profile = _dc_replace(
+            base,
+            bg_dark=bg,
+            bg_mid=_hex(stored_brand.get("primary_color"), base.bg_mid),
+            accent=_hex(stored_brand.get("accent_color"), base.accent),
+            cream=_hex(stored_brand.get("text_color"), base.cream),
+            tagline=(stored_brand.get("tagline") or base.tagline).upper(),
+            logo_path=str(stored_brand.get("logo_path") or ""),
+            cta_text=str(stored_brand.get("cta_text") or ""),
+        )
+        if stored_brand.get("brand_name"):
+            brand_profile = _dc_replace(brand_profile, brand_name=str(stored_brand["brand_name"]).upper()[:28])
+        log.info("Applied stored client brand profile (client_id=%s)", stored_brand.get("client_id"))
 
     def _is_already_used(cand: _CandidatePhoto) -> bool:
         skey = normalize_source_key(title=cand.title, url=cand.url)

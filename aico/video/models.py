@@ -33,6 +33,7 @@ class VideoSettings:
     width: int = 1080
     height: int = 1920
     aspect_ratio: str = "9:16"
+    stored_brand: dict | None = None
 
     def __post_init__(self) -> None:
         if self.aspect_ratio in ASPECT_PRESETS:

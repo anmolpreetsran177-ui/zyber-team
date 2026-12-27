@@ -293,6 +293,7 @@ def render_script_to_video(
             topic=f"{plan.title} | {topic_or_script[:140]}" if plan.title and topic_or_script and plan.title.lower() not in topic_or_script.lower() else (topic_or_script[:140] or plan.title),
             wiki_topic=plan.wiki_topic,
             max_card_ratio=genre_card_ratio,
+            stored_brand=getattr(cfg, "stored_brand", None),
         )
         # Use crisp hard cuts on brand motion-graphics promos to eliminate ghosted double headlines
         has_brand_cards = is_brand_promo or any((s.visual_audit or {}).get("source") == "brand_graphics" for s in plan.scenes)

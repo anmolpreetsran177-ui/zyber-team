@@ -66,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     vmake.add_argument("--job-id", type=int, default=0)
     vmake.add_argument("--send-telegram", action="store_true")
     vmake.add_argument("--chat-id", type=int, default=0)
+    vmake.add_argument("--brand-client", type=int, default=0, help="Client id whose stored /brand profile (colors, logo, CTA) is applied")
     vmake.add_argument("--genre", default="", help="Genre preset: historical_doc, crime_mystery, educational, business_finance, product_promo, podcast_clip")
 
     vclip = sub.add_parser("video-clip", help="Pipeline B: Long-Video-to-Shorts vertical clipper")
@@ -197,6 +198,16 @@ def main(argv: list[str] | None = None) -> int:
             if args.visual_source:
                 cfg.visual_source = args.visual_source
             topic = " ".join(args.topic).strip()
+            brand_client = getattr(args, "brand_client", 0) or int(os.environ.get("BRAND_CLIENT", "0") or 0)
+            if brand_client:
+                from aico.agency.clients import get_brand_profile
+
+                stored = get_brand_profile(company.memory, brand_client)
+                if stored:
+                    cfg.stored_brand = stored
+                    print(f"Using stored brand profile for client {brand_client}")
+                else:
+                    print(f"No stored brand profile for client {brand_client}")
             job_id = args.job_id
             if not job_id:
                 job = enqueue_video_job(company.memory, kind="makevideo", payload=topic, duration=cfg.duration, chat_id=args.chat_id or None)

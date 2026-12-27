@@ -636,7 +636,7 @@ def build_ass_subtitles(
         min_font = 60
         border_style = 3
         outline = 11 if style != "minimal" else 9
-        outline_col = "&H4D000000"
+        outline_col = "&H00000000"  # opaque box: translucent boxes double-darken where karaoke colour runs split the line
         margin_l = 120
         margin_r = 120
         margin_v = 80
@@ -652,7 +652,7 @@ def build_ass_subtitles(
         min_font = 60
         border_style = 3
         outline = 11 if style != "minimal" else 9
-        outline_col = "&H4D000000"
+        outline_col = "&H00000000"  # opaque box: translucent boxes double-darken where karaoke colour runs split the line
         margin_l = 65
         margin_r = 65
         margin_v = 110
@@ -669,7 +669,7 @@ def build_ass_subtitles(
         min_font = 108
         border_style = 3
         outline = 14 if style != "minimal" else 11
-        outline_col = "&H4D000000"
+        outline_col = "&H00000000"  # opaque box: translucent boxes double-darken where karaoke colour runs split the line
         margin_l = 80
         margin_r = 110
         margin_v = 350
@@ -759,7 +759,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     for j in grp:
                         txt = words_upper[j]
                         if j == active_idx:
-                            parts.append(f"{{\\c&H004FD5FF&\\fscx106\\fscy106}}{txt}{{\\c&H00FFFFFF&\\fscx100\\fscy100}}")
+                            # colour-only highlight: scaling the active word made libass draw a taller, darker box segment on short words
+                            parts.append(f"{{\\c&H004FD5FF&}}{txt}{{\\c&H00FFFFFF&}}")
                         else:
                             parts.append(txt)
                     rendered_lines.append(" ".join(parts))

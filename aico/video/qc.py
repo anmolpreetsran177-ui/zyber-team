@@ -962,3 +962,97 @@ def audit_graphic_text_sizes(
         "graphic_min_label_pct": round(min_label, 2) if min_label is not None else None,
         "graphic_text_too_small": too_small,
     }
+
+
+def audit_graphic_text_layout(
+    texts: list[dict[str, Any]],
+    boxes: list[dict[str, Any]] | None = None,
+    *,
+    frame_width: int = 1080,
+    frame_height: int = 1920,
+    safe_margin_pct: float = 4.0,
+    box_padding: float = 12.0,
+    overlap_tol: float = 2.0,
+) -> dict[str, Any]:
+    """Mandatory layout gate for code-made graphics.
+
+    texts: [{"graphic", "text", "bbox": [x0, y0, x1, y1], "size_px", "role"}]
+    boxes: [{"graphic", "bbox": [x0, y0, x1, y1]}]  (cards / banners / panels)
+    Fails if any text crosses the safe margin (>= safe_margin_pct of width on left/right, and
+    top/bottom), spills out of the box that contains its anchor, or overlaps another text bbox.
+    """
+    boxes = boxes or []
+    mx = frame_width * safe_margin_pct / 100.0
+    my = frame_height * 0.02
+    margin_violations: list[str] = []
+    box_violations: list[str] = []
+    overlaps: list[str] = []
+
+    def _area(b):
+        return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+    for t in texts:
+        x0, y0, x1, y1 = t["bbox"]
+        if x0 < mx - 0.5 or x1 > frame_width - mx + 0.5 or y0 < my - 0.5 or y1 > frame_height - my + 0.5:
+            margin_violations.append(
+                f"{t.get('graphic')}: '{str(t.get('text'))[:40]}' bbox x {x0:.0f}-{x1:.0f}, y {y0:.0f}-{y1:.0f} "
+                f"outside safe area x {mx:.0f}-{frame_width - mx:.0f}"
+            )
+        # Parent box: the smallest box that contains the text's anchor point (left-middle of the bbox).
+        ax, ay = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        parents = [b for b in boxes if b.get("graphic") == t.get("graphic") and b["bbox"][0] <= ax <= b["bbox"][2] and b["bbox"][1] <= ay <= b["bbox"][3]]
+        if parents:
+            pb = min(parents, key=lambda b: _area(b["bbox"]))["bbox"]
+            if (
+                x0 < pb[0] + box_padding - 0.5
+                or x1 > pb[2] - box_padding + 0.5
+                or y0 < pb[1] - 0.5
+                or y1 > pb[3] + 0.5
+            ):
+                box_violations.append(
+                    f"{t.get('graphic')}: '{str(t.get('text'))[:40]}' bbox x {x0:.0f}-{x1:.0f} not inside its box "
+                    f"x {pb[0]:.0f}-{pb[2]:.0f} (needs {box_padding:.0f}px padding)"
+                )
+
+    # Text that is not inside a box but crosses that box's edge (e.g. a wrapped title
+    # running into a banner underneath it).
+    box_crossings: list[str] = []
+    for t in texts:
+        x0, y0, x1, y1 = t["bbox"]
+        for b in boxes:
+            if b.get("graphic") != t.get("graphic"):
+                continue
+            bx0, by0, bx1, by1 = b["bbox"]
+            ix = min(x1, bx1) - max(x0, bx0)
+            iy = min(y1, by1) - max(y0, by0)
+            if ix <= overlap_tol or iy <= 12.0:
+                continue
+            inside = x0 >= bx0 - 0.5 and x1 <= bx1 + 0.5 and y0 >= by0 - 0.5 and y1 <= by1 + 0.5
+            if not inside:
+                box_crossings.append(
+                    f"{t.get('graphic')}: '{str(t.get('text'))[:40]}' bbox y {y0:.0f}-{y1:.0f} crosses the edge of box "
+                    f"y {by0:.0f}-{by1:.0f}, x {bx0:.0f}-{bx1:.0f}"
+                )
+    box_violations.extend(box_crossings)
+
+    for i in range(len(texts)):
+        for j in range(i + 1, len(texts)):
+            a, b = texts[i], texts[j]
+            if a.get("graphic") != b.get("graphic"):
+                continue
+            ax0, ay0, ax1, ay1 = a["bbox"]
+            bx0, by0, bx1, by1 = b["bbox"]
+            ix = min(ax1, bx1) - max(ax0, bx0)
+            iy = min(ay1, by1) - max(ay0, by0)
+            if ix > overlap_tol and iy > overlap_tol:
+                overlaps.append(
+                    f"{a.get('graphic')}: '{str(a.get('text'))[:30]}' overlaps '{str(b.get('text'))[:30]}'"
+                )
+    issues = margin_violations + box_violations + overlaps
+    return {
+        "graphic_layout_gate_passed": not issues and bool(texts),
+        "graphic_layout_texts": len(texts),
+        "graphic_layout_margin_violations": margin_violations,
+        "graphic_layout_box_violations": box_violations,
+        "graphic_layout_overlaps": overlaps,
+    }

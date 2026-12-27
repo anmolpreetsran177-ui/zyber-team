@@ -73,6 +73,8 @@ class BrandProfile:
     accent_soft: tuple[int, int, int]
     cream: tuple[int, int, int]
     tagline: str
+    logo_path: str = ""
+    cta_text: str = ""
 
 
 def _load_font(size: int, *, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -777,7 +779,10 @@ def _draw_cta_card(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, pr
         radius=bh // 2,
         fill=(*profile.accent, 255),
     )
-    draw.text((cx, by), f"ORDER {profile.short_mark} NOW  ->", font=f_btn, fill=(*profile.bg_dark, 255), anchor="mm")
+    _cta = (profile.cta_text or f"ORDER {profile.short_mark} NOW").upper()
+    if len(_cta) > 22:
+        f_btn = _load_font(max(20, int(28 * s)), bold=True)
+    draw.text((cx, by), f"{_cta}  ->", font=f_btn, fill=(*profile.bg_dark, 255), anchor="mm")
 
 
 def _draw_product_hero(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile) -> None:
@@ -919,7 +924,19 @@ def render_brand_scene(
         illus_tags = ["brand", "product", "premium", profile.short_mark.lower()]
 
     final = img.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+    logo_applied = False
+    if profile.logo_path and Path(profile.logo_path).is_file():
+        try:
+            logo = Image.open(profile.logo_path).convert("RGBA")
+            lw = int(width * 0.16)
+            lh = max(1, int(logo.height * lw / max(1, logo.width)))
+            logo = logo.resize((lw, lh), Image.Resampling.LANCZOS)
+            final.paste(logo, (width - lw - int(width * 0.05), int(height * 0.035)), logo)
+            logo_applied = True
+        except Exception:
+            logo_applied = False
     meta = {
+        "stored_brand_logo_applied": logo_applied,
         "brand_name": profile.brand_name,
         "category": profile.category,
         "layout_mode": layout_mode,
