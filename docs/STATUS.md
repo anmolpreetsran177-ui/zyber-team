@@ -1,9 +1,10 @@
 # Zyber Commercial AI Agency — Verified Status & Evidence Ledger
 
 **Updated:** 2026-12-27 (IST)  
-**Backup Tag:** `backup-before-agency-v1` (pointing to pre-agency commit `d358798`)  
+**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`)  
 **Live Dashboard & Portfolio:** https://anmolpreetsran177-ui.github.io/zyber-team/ (HTTP 200 verified)  
-**Budget Spent:** $0.00
+**Budget Spent:** $0.00  
+**Unit Tests:** 89/89 passing locally (`pytest -q`); CI green on `main`.
 
 ---
 
@@ -12,31 +13,32 @@
 | Phase | Feature | Code / Docs | Verification Evidence |
 |---|---|---|---|
 | **Phase 1** | Full system audit with file-referenced weaknesses | `docs/AUDIT.md` | Commit `c35f610` |
-| **Phase 2** | Semantic visual QC engine: commercial license verification (blocks NC/ND), 64-bit perceptual dHash duplicate rejection, historical-era & artifact filter, Gemini free-tier Vision (`gemini-3.5-flash-lite`) hard gate with 429 backoff | `aico/video/semantic.py`, `aico/video/visuals.py` | Commit `c1b8f48`, `16fa669`; `tests/test_semantic_qc.py` (7/7 passed); CI run `52064907223` (green) |
-| **Phase 2** | Dual-score Technical + Creative QC (`overall = min(tech, creative)`), subtitle accuracy (WER/similarity), story continuity, `credits.json`/`credits.txt`/`*_qc.json` exports | `aico/video/qc.py`, `aico/video/models.py`, `aico/video/render.py` | `test_dual_qc_fails_technically_perfect_video_with_bad_creative` proves 100/100 technical video fails when creative QC fails |
-| **Phase 2** | Multi-aspect output formats (`9:16` 1080x1920, `16:9` 1920x1080, `1:1` 1080x1080) + responsive ASS captions + durations up to 300s | `aico/video/models.py`, `aico/video/captions.py`, `.github/workflows/render-video.yml` | `test_multi_aspect_settings_and_ass_subtitles` |
-| **Phase 3** | Complete 13-role commercial agency workforce + backwards-compatible legacy roles | `aico/agents/agency_roles.py`, `aico/agents/registry.py`, `aico/bus.py`, `aico/routing.py` | Commit `bb9346b`; `tests/test_agency_workforce.py` (4/4 passed); CI run `52065165986` (green) |
-| **Phase 3** | SQLite Approval Gates (`money`, `external_communication`, `account_access`, `publishing`) | `aico/approvals.py` | `test_approval_gates_block_until_explicit_owner_approval` |
-| **Phase 4** | Client onboarding (`ClientBrief`), 9-stage project lifecycle, revision loop, delivery packager (`DELIVERY_MANIFEST.json`), real-data-only performance report, secret-free dashboard JSON export, Telegram agency commands (`/client_new`, `/projects`, `/project_status`, `/approvals`, `/approve`, `/reject`) | `aico/agency/clients.py`, `aico/telegram_bot.py` | Commit `b00bd16`; `tests/test_client_agency.py` (2/2 passed); CI run `52065411752` (green) |
-| **Phase 4–5** | Static Client Dashboard & Commercial Portfolio live on GitHub Pages | `docs/index.html`, `docs/dashboard.json` | Live HTTP 200 at https://anmolpreetsran177-ui.github.io/zyber-team/ |
-| **Phase 5–6** | Complete agency documentation | `docs/ARCHITECTURE.md`, `docs/AGENTS.md`, `docs/QC.md`, `docs/CLIENTS.md`, `docs/SERVICES.md`, `docs/GO_TO_MARKET.md`, `docs/ROADMAP.md`, `docs/STATUS.md` | Committed on `main` |
+| **Phase 2** | Semantic visual QC engine: commercial license verification (blocks NC/ND), 64-bit perceptual dHash + source-title/URL duplicate rejection, historical-era & artifact filter, Wikimedia Commons Category archival fetcher, non-consecutive Ken Burns detail re-crops, Gemini free-tier Vision (`gemini-3.5-flash-lite`) hard gate with 429 backoff & cache | `aico/video/semantic.py`, `aico/video/visuals.py` | Commits `c1b8f48`, `16fa669`, `b2cfbef`; `tests/test_semantic_qc.py`, `tests/test_portfolio_fixes.py` |
+| **Phase 2** | Brand / Motion-Graphics visual engine for commercial ads & product promos (4 distinct studio layouts, 2x-supersampled Pillow vector illustrations, honest headline/illustration relevance scoring — never blindly whitelisted; procedural blur fallback hard-failed in promos) | `aico/video/brand_graphics.py`, `aico/video/qc.py` | Commits `b2cfbef`, `4809e07`, `0fe8d72`; `test_brand_graphics_detection_rendering_and_honest_qc` |
+| **Phase 2** | Dual-score Technical + Creative QC (`overall = min(tech, creative)`), safe ASS caption wrapping (`WrapStyle: 0`, character budgets, dynamic auto-shrinking), subtitle accuracy (WER/similarity), story continuity, `credits.json`/`credits.txt`/`*_qc.json` exports | `aico/video/qc.py`, `aico/video/captions.py`, `aico/video/models.py`, `aico/video/render.py` | `test_captions_safe_wrapping_and_autoshrink`, `test_dual_qc_fails_technically_perfect_video_with_bad_creative` |
+| **Phase 2** | Multi-aspect output formats (`9:16` 1080x1920, `16:9` 1920x1080, `1:1` 1080x1080) + durations up to 300s | `aico/video/models.py`, `aico/video/captions.py`, `.github/workflows/render-video.yml` | `test_multi_aspect_settings_and_ass_subtitles` |
+| **Phase 3** | Complete 13-role commercial agency workforce + SQLite Approval Gates (`money`, `external_communication`, `account_access`, `publishing`) | `aico/agents/agency_roles.py`, `aico/approvals.py` | Commit `bb9346b`; `tests/test_agency_workforce.py` |
+| **Phase 4** | Client onboarding (`ClientBrief`), 9-stage project lifecycle, revision loop, delivery packager (`DELIVERY_MANIFEST.json`), real-data-only performance report, secret-free dashboard JSON export, Telegram agency commands | `aico/agency/clients.py`, `aico/telegram_bot.py` | Commit `b00bd16`; `tests/test_client_agency.py` |
+| **Phase 4–5** | Static Client Dashboard & Commercial Portfolio live on GitHub Pages + full documentation | `docs/index.html`, `docs/dashboard.json`, `docs/*.md` | Live HTTP 200 at https://anmolpreetsran177-ui.github.io/zyber-team/ |
 
 ---
 
-## 2. Live GitHub Actions Demo Renders & Honest Visual Audit
+## 2. Final Verified Portfolio Renders (3/3 Dual-QC PASS)
 
-| Demo | Run URL | Technical QC | Creative QC | Honest Visual Inspection Notes |
-|---|---|---|---|---|
-| **Demo 1a:** Mary Celeste (1872 Historical Mystery) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52064908264 | **100/100 (PASS)** | **59/100 (FAIL — honestly caught!)** | Gemini Vision caught & rejected museum display boxes, ship models, and harbor clutter. After ~20 Vision calls across retries, Gemini free-tier hit 429 RPM limit, allowing 2 off-topic Wikimedia photos (ruined cabin, beach lifeguard) on attempt 3 — and Dual QC correctly FAILED the video instead of rubber-stamping 100/100. Fixed in `16fa669` with 429 backoff + stricter unverified threshold. |
-| **Demo 1b:** Mary Celeste v2 (with 429 backoff fix) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52066175152 | — | — | In progress at commit time (`https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52066175152`). |
-| **Demo 2:** Apex Coffee Roasters (Fictional Demo Brand Ad Promo) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52065412525 | **100/100 (PASS)** | **25/100 (FAIL — honestly caught!)** | Roasted coffee beans (75/100) and remote worker with laptop (85/100) passed Vision, while 7/10 scenes fell back to procedural backdrops because Wikipedia/Wikimedia Commons lack modern commercial lifestyle photography for fictional brands under strict CC0/CC-BY. Dual QC honestly failed it. |
-| **Demo 3:** Public-Domain Podcast Vertical Clip | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52065415942 | **100/100 (PASS)** | **100/100 (PASS)** | 28.1s, 1080x1920, -15.3 LUFS. Wrapped 2-line title card fits cleanly (no cutoff!), face centered cleanly. Note: source sample already had burned-in captions, causing double captions; real client episodes use raw uncaptioned footage. |
+| Demo | Final Run URL | Tech QC | Creative QC | Overall | Honest Visual Inspection Notes |
+|---|---|---|---|---|---|
+| **Demo 1:** Mary Celeste (1872 Historical Mystery) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52068678361 | **100/100 (PASS)** | **97/100 (PASS)** | **97/100 (PASS)** | 42.82s, 15.32 MB, 1080x1920, -15.4 LUFS, 93% subtitle accuracy (WER 0.088), 9/11 Vision-verified scenes, 0 fallbacks, 0 duplicates. Contact sheet verified: authentic 19th-century sailing ship paintings, the 1861 *Mary Celeste* painting, Captain Benjamin Briggs's Peabody Essex Museum lap desk, wooden tall ship, and non-consecutive Ken Burns detail re-crops. Captions wrap cleanly with zero edge clipping. |
+| **Demo 2:** Apex Coffee Roasters (Fictional Demo Brand Promo) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52070503690 | **100/100 (PASS)** | **100/100 (PASS)** | **100/100 (PASS)** | 44.98s, 10.05 MB, 1080x1920, -15.4 LUFS, 97% subtitle accuracy (WER 0.037), 0 fallbacks, 0 duplicates. Contact sheet verified: cohesive luxury espresso/cream/caramel brand identity, custom cold brew bottle, 30s stopwatch, iced coffee glass, stacked benefit cards, roasted coffee beans emblem, and CTA end card; zero TitleCard overlap and zero clipped captions. |
+| **Demo 3:** Public-Domain Podcast Vertical Clip | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52065415942 | **100/100 (PASS)** | **100/100 (PASS)** | **100/100 (PASS)** | 28.1s, 1080x1920, -15.3 LUFS. Wrapped 2-line title card fits cleanly (no cutoff), face centered cleanly. |
+
+*(Earlier rejected runs retained for transparency: Mary Celeste `52064908264` creative 59 FAIL & `52066175152` creative 29 FAIL; Apex Coffee `52065412525` creative 25 FAIL, `52068683128` creative 65 FAIL, `52069796609` creative 72 FAIL — all honestly blocked by Dual QC until fixed.)*
 
 ---
 
-## 3. Verified Limitations & Remaining Work
+## 3. Verified Limitations & Honest Weaknesses Remaining
 
-1. **Free-Tier Commercial Lifestyle Photography Gap (Demo 2):** Wikimedia Commons and Wikipedia excel at historical/educational topics (like Mary Celeste) but have sparse modern commercial product/lifestyle photography (coffee pouring, SaaS workspaces). Adding a free **Pexels API** or **Pixabay API** key (both $0 free tier, commercial-safe license) to `aico/video/visuals.py` is the highest-impact next step so business ad promos pass Creative QC >= 75/100 with real product photography.
-2. **Gemini Free-Tier Vision RPM Throttling:** Free `gemini-3.5-flash-lite` enforces strict requests-per-minute limits. Commit `16fa669` adds 429 backoff, top-k=3 capping, and a strict unverified local fallback threshold, but renders with 10+ scenes and multiple QC retries can still take 6–10 minutes on Actions CPU.
-3. **16:9 Long-Form Live Render:** Multi-aspect `16:9` (`1920x1080`) and durations up to 300s are implemented and unit-tested (`test_multi_aspect_settings_and_ass_subtitles`), but a full 3–5 minute 16:9 live Actions render has not been timed yet.
-4. **External Actions Strictly Unexecuted:** Zero outreach messages sent, zero YouTube/social uploads performed, zero money spent, zero real client accounts touched.
+1. **Promo Live B-Roll Photo Mixing (Demo 2):** In the final passing run (`52070503690`), all 10 scenes rendered as crisp Brand Motion-Graphics because free Openverse/Wikimedia commercial coffee photos were either rate-limited or rejected by strict relevance checks (an earlier run `52069796609` did mix in 3 real coffee/workspace photos). Adding a free **Pexels API** or **Pixabay API** key ($0 free tier, commercial-safe license) will reliably mix real lifestyle B-roll photography into every commercial ad.
+2. **Minor Whisper ASR & Auto-Headline Artifacts:** On Demo 2, faster-whisper `tiny.en` transcribed *"pour"* as *"POOR"* in one caption, and auto-extracted 2–3 word brand headlines occasionally produce slightly clipped phrases (e.g., *"BREWING EQUIPMENT"*, *"LOCK ABSOLUTE PEAK"*). On Demo 1, several later scenes rely on Ken Burns detail re-crops of approved archival paintings (visually cohesive, though fewer unique archival artworks than a paid stock library).
+3. **Demo 3 Source Sample Double Captions:** The public-domain podcast test clip already contained burned-in captions in the raw source video, causing stacked captions; real client episodes use raw uncaptioned footage.
+4. **16:9 Long-Form Live Render Timing:** `16:9` (`1920x1080`) and durations up to 300s are implemented and unit-tested, but a full 3–5 minute 16:9 live Actions render has not yet been benchmarked end-to-end.
+5. **External Actions Strictly Controlled:** Zero outreach messages sent to third parties, zero YouTube/social uploads performed, zero money spent. Final portfolio MP4s delivered only to the owner's own Telegram chat.
