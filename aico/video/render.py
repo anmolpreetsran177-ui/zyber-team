@@ -235,7 +235,7 @@ def render_script_to_video(
             mood=plan.mood,
             width=cfg.width,
             height=cfg.height,
-            topic=plan.title or topic_or_script[:80],
+            topic=f"{plan.title} | {topic_or_script[:140]}" if plan.title and topic_or_script and plan.title.lower() not in topic_or_script.lower() else (topic_or_script[:140] or plan.title),
             wiki_topic=plan.wiki_topic,
         )
         # Compensate scene clip durations for xfade overlap so video duration matches audio cleanly

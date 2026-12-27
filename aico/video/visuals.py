@@ -1155,13 +1155,13 @@ def acquire_scene_visuals(
         if brand_profile and brand_profile.category == "coffee":
             if any(w in low for w in ("bean", "roast", "small-batch", "origin", "blend")):
                 qs.append("roasted coffee beans")
-            if any(w in low for w in ("cold brew", "ice", "glass", "pour", "concentrate", "milk", "texture")):
-                qs.append("iced coffee glass")
-                qs.append("cold brew coffee")
+            if any(w in low for w in ("cold brew", "ice", "glass", "pour", "concentrate", "milk", "texture", "sip")):
+                qs.append("iced coffee")
+                qs.append("espresso coffee pour")
             if any(w in low for w in ("focus", "work", "desk", "laptop", "morning", "productivity")):
-                qs.append("coffee cup laptop desk")
+                qs.append("laptop coffee desk")
             if not qs:
-                qs.extend(["roasted coffee beans", "iced coffee glass"])
+                qs.extend(["roasted coffee beans", "latte art coffee"])
         return qs + _build_scene_queries(scene)
 
     def _should_use_brand_graphic_first(idx: int, scene: Scene) -> bool:
@@ -1174,6 +1174,8 @@ def acquire_scene_visuals(
         return idx % 2 == 0
 
     prev_source_key = ""
+    prev_brand_illus = ""
+    used_brand_headlines: set[str] = set()
 
     with httpx.Client(timeout=18.0, follow_redirects=True) as client:
         for idx, scene in enumerate(scenes):
@@ -1211,7 +1213,10 @@ def acquire_scene_visuals(
                         height=height,
                         is_first=(idx == 0),
                         is_last=(idx == len(scenes) - 1),
+                        prev_illus=prev_brand_illus,
+                        used_headlines=used_brand_headlines,
                     )
+                    prev_brand_illus = str(bmeta.get("illustration_type", ""))
                     dhash = compute_dhash(final_img)
                     used_dhashes.append(dhash)
                     rel = score_brand_scene_relevance(scene, bmeta, topic=topic)

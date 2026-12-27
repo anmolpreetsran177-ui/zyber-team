@@ -95,7 +95,6 @@ def is_promo_or_brand_topic(topic: str, scenes: list[Scene] | None = None) -> bo
         return True
     if any(k in (topic or "").lower() for k in ("promo", "commercial", "product ad", "advertisement", "brand ad", "roasters")):
         return True
-    # Also detect strong ad structure: brand/product + CTA words in final scene
     if scenes and len(scenes) >= 3:
         last = scenes[-1].narration.lower()
         if any(cta in last for cta in ("order today", "try ", "shop now", "get yours", "visit ", "start your", "upgrade your")):
@@ -109,19 +108,32 @@ def extract_brand_profile(topic: str, scenes: list[Scene] | None = None) -> Bran
     text = f"{topic} " + " ".join(s.narration for s in (scenes or []))
     low = text.lower()
 
-    # Extract brand name cleanly (e.g. "Apex Coffee Roasters")
+    # 1. Explicit "for <Brand Name>" pattern on topic FIRST so narration words never bleed in
     brand_name = ""
-    m = re.search(r"\b([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){1,3})\b", topic or "")
-    if m:
-        cand = m.group(1).strip()
-        # Strip leading filler words like "Promo For" or "Ad For"
-        cand = re.sub(r"^(?:Promo|Ad|Commercial|Video|Spot|Launch)\s+(?:For|Of|About)\s+", "", cand, flags=re.IGNORECASE).strip()
-        if cand and len(cand) >= 3:
-            brand_name = cand
+    for src_txt in (topic or "", text):
+        m_for = re.search(
+            r"\b(?:promo|ad|commercial|spot|video|campaign|brand)\s+(?:for|of|by)\s+([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,2})",
+            src_txt,
+        )
+        if m_for:
+            brand_name = m_for.group(1).strip()
+            break
+
+    # 2. Proper-noun brand name ending in Roasters/Coffee/Co/Labs/Studio/Foods
     if not brand_name:
-        m2 = re.search(r"\b(?:with|from|try|at)\s+([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+)?)\b", text)
-        if m2:
+        m_suf = re.search(
+            r"\b([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,2}\s+(?:Roasters|Coffee|Brewing|Labs|Studio|Co|Foods|App))\b",
+            text,
+        )
+        if m_suf:
+            brand_name = m_suf.group(1).strip()
+
+    # 3. Fallback capitalized phrase after "try/order/with/from"
+    if not brand_name:
+        m2 = re.search(r"\b(?:with|from|try|order)\s+([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,2})\b", text)
+        if m2 and m2.group(1).lower() not in {"zero", "cold", "the", "your", "this"}:
             brand_name = m2.group(1).strip()
+
     if not brand_name:
         clean = re.sub(r"[^A-Za-z0-9\s]", "", (topic or "Brand Studio")).strip()
         brand_name = " ".join(clean.split()[:3]) or "BRAND STUDIO"
@@ -135,7 +147,7 @@ def extract_brand_profile(topic: str, scenes: list[Scene] | None = None) -> Bran
             short_mark=short_mark,
             category="coffee",
             bg_dark=(18, 12, 9),
-            bg_mid=(42, 26, 17),
+            bg_mid=(44, 27, 18),
             accent=(217, 134, 59),       # Warm caramel/roast amber
             accent_soft=(240, 194, 123), # Matte gold
             cream=(248, 241, 232),
@@ -178,64 +190,95 @@ def extract_brand_profile(topic: str, scenes: list[Scene] | None = None) -> Bran
     )
 
 
-def _pick_illustration_type(scene: Scene, profile: BrandProfile, *, is_first: bool, is_last: bool) -> str:
+def _pick_illustration_type(
+    scene: Scene,
+    profile: BrandProfile,
+    *,
+    is_first: bool,
+    is_last: bool,
+    prev_illus: str = "",
+) -> str:
     low = f"{scene.narration} {' '.join(scene.keywords)}".lower()
-    if is_last or any(w in low for w in ("order today", "try ", "shop now", "get yours", "today with", "visit ", "order now", "grab your")):
+    if is_last or any(w in low for w in ("order today", "shop now", "get yours", "today with", "visit ", "order now", "grab your")):
         return "cta"
+
+    candidates: list[str] = []
     if any(w in low for w in ("30 second", "thirty second", "seconds", "fast", "quick", "instant", "rush", "minute", "watch how")):
-        return "stopwatch"
-    if profile.category == "coffee" and any(w in low for w in ("ice", "glass", "pour", "concentrate", "water", "milk", "swirl", "refresh")):
-        return "iced_glass"
-    if any(w in low for w in ("focus", "energy", "crash", "jitter", "benefit", "zero ", "smooth", "productivity", "unlock", "clean", "hours")):
-        if is_first and profile.category == "coffee":
-            return "coffee_bottle"
-        return "benefits"
+        candidates.append("stopwatch")
     if profile.category == "coffee":
+        if any(w in low for w in ("bottle", "compact", "concentrate", "pack", "servings", "fridge")):
+            candidates.append("coffee_bottle")
+        if any(w in low for w in ("bean", "roast", "small-batch", "origin", "arabica", "craft")):
+            candidates.append("coffee_beans")
+        if any(w in low for w in ("ice", "glass", "pour", "water", "milk", "swirl", "sip", "crisp", "refresh")):
+            candidates.append("iced_glass")
+    if any(w in low for w in ("focus", "energy", "crash", "jitter", "benefit", "zero ", "smooth", "productivity", "unlock", "clean", "hours", "sugar")):
+        candidates.append("benefits")
+
+    if profile.category == "coffee":
+        for fallback_t in ("coffee_bottle", "iced_glass", "coffee_beans", "benefits", "stopwatch"):
+            if fallback_t not in candidates:
+                candidates.append(fallback_t)
+    else:
+        for fallback_t in ("product_hero", "benefits", "stopwatch"):
+            if fallback_t not in candidates:
+                candidates.append(fallback_t)
+
+    if is_first and profile.category == "coffee" and "coffee_bottle" in candidates:
         return "coffee_bottle"
-    if is_first:
-        return "product_hero"
-    return "benefits"
+
+    # Prefer the top matching illustration that differs from the immediately preceding scene
+    for c in candidates:
+        if c != prev_illus:
+            return c
+    return candidates[0]
 
 
-def _extract_scene_headline(scene: Scene, profile: BrandProfile, illus: str) -> tuple[str, str]:
-    """Derive a punchy 2-4 word commercial headline and short eyebrow tag directly from scene narration."""
+def _extract_scene_headline(
+    scene: Scene,
+    profile: BrandProfile,
+    illus: str,
+    used_headlines: set[str] | None = None,
+) -> tuple[str, str]:
+    """Derive a punchy 2-4 word commercial headline directly from scene narration, avoiding repeats."""
+    used = used_headlines if used_headlines is not None else set()
     narr = scene.narration.strip()
     low = narr.lower()
 
     if illus == "cta":
-        return f"TRY {profile.short_mark} TODAY", "LIMITED LAUNCH OFFER"
+        hl = f"TRY {profile.short_mark} TODAY"
+        return hl[:26], "LIMITED LAUNCH OFFER"
 
+    raw_words = re.findall(r"[A-Za-z0-9'-]+", narr)
+    key_words = [w for w in raw_words if w.lower() not in _STOPWORDS and len(w) >= 3]
+    dynamic_hl = (" ".join(key_words[:3]).upper() if len(key_words) >= 2 else profile.brand_name)[:26]
+
+    candidates: list[tuple[str, str]] = []
     if illus == "stopwatch":
         m = re.search(r"\b(\d+)\s*(?:second|sec|s)\b", low)
         sec = m.group(1) if m else "30"
-        return f"READY IN {sec} SECONDS", "ZERO PREP TIME"
-
-    # Extract meaningful content words from narration to stay 100% semantically aligned
-    raw_words = re.findall(r"[A-Za-z0-9'-]+", narr)
-    key_words = [w for w in raw_words if w.lower() not in _STOPWORDS and len(w) >= 3]
-
-    if "concentrate" in low or "pour" in low or ("ice" in low and "milk" in low):
-        return "POUR OVER ICE", "INSTANT COLD BREW"
+        candidates.append((f"READY IN {sec} SECONDS", "ZERO PREP TIME"))
+        candidates.append(("INSTANT COLD BREW", "CRAFTED IN SECONDS"))
+    if "bottle" in low or "compact" in low or "servings" in low:
+        candidates.append(("ONE COMPACT BOTTLE", "14+ SMOOTH SERVINGS"))
+    if "bean" in low or "roast" in low or "small-batch" in low:
+        candidates.append(("SMALL-BATCH ROAST", "SINGLE-ORIGIN BEANS"))
+    if "pour" in low or ("ice" in low and ("milk" in low or "water" in low or "concentrate" in low)):
+        candidates.append(("POUR OVER ICE", "INSTANT COLD BREW"))
     if "focus" in low or "laser" in low:
-        if "crash" in low or "ruins" in low:
-            return "DITCH THE CRASH", "SMOOTH ALL-DAY FOCUS"
-        return "UNLOCK LASER FOCUS", "CLEAN CAFFEINE"
-    if "crash" in low or "bitter" in low or "ruins" in low:
-        return "NO MORE CRASH", "SMOOTH ALL-DAY ENERGY"
-    if "texture" in low or "smooth" in low or "velvet" in low:
-        return "SILKY SMOOTH TASTE", "ZERO BITTERNESS"
-    if "bean" in low or "roast" in low:
-        return "SMALL-BATCH ROAST", "SINGLE-ORIGIN BEANS"
+        candidates.append(("UNLOCK LASER FOCUS", "CLEAN CAFFEINE"))
+    if "crash" in low or "bitter" in low or "sugar" in low:
+        candidates.append(("DITCH THE CRASH", "SMOOTH ALL-DAY ENERGY"))
+        candidates.append(("ZERO HARSH CRASH", "CLEAN SUSTAINED FOCUS"))
+    if "sip" in low or "smooth" in low or "crisp" in low or "taste" in low:
+        candidates.append(("SILKY SMOOTH TASTE", "ZERO BITTERNESS"))
 
-    if len(key_words) >= 3:
-        headline = " ".join(key_words[:3]).upper()
-    elif key_words:
-        headline = " ".join(key_words).upper()
-    else:
-        headline = profile.brand_name[:18]
+    candidates.append((dynamic_hl, profile.tagline))
 
-    eyebrow = profile.tagline
-    return headline[:26], eyebrow[:26]
+    for hl, eye in candidates:
+        if hl and hl not in used:
+            return hl[:26], eye[:26]
+    return dynamic_hl[:26], profile.tagline[:26]
 
 
 def _extract_benefit_pills(scene: Scene, profile: BrandProfile) -> list[str]:
@@ -245,6 +288,8 @@ def _extract_benefit_pills(scene: Scene, profile: BrandProfile) -> list[str]:
         pills.append("LASER-SHARP FOCUS")
     if "crash" in low or "jitter" in low:
         pills.append("ZERO AFTERNOON CRASH")
+    if "sugar" in low:
+        pills.append("ZERO ADDED SUGAR")
     if "smooth" in low or "bitter" in low or "harsh" in low:
         pills.append("ZERO HARSH BITTERNESS")
     if "30" in low or "fast" in low or "quick" in low or "second" in low:
@@ -264,48 +309,86 @@ def _extract_benefit_pills(scene: Scene, profile: BrandProfile) -> list[str]:
     return pills[:3]
 
 
-def _draw_background(w: int, h: int, profile: BrandProfile, variant: int) -> Image.Image:
-    """Create a rich, clean studio gradient backdrop with subtle architectural geometry."""
+def _draw_background(w: int, h: int, profile: BrandProfile, layout_mode: int, scene_index: int = 1) -> tuple[Image.Image, bool]:
+    """Create 4 distinct high-end commercial studio layouts (returns image + is_light_theme)."""
     y = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
     x = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
     bg = np.zeros((h, w, 3), dtype=np.float32)
 
-    # Diagonal studio lighting gradient
-    mix = np.clip(0.65 * (1.0 - y) + 0.35 * (x if variant % 2 == 0 else (1.0 - x)), 0.0, 1.0)
-    for ch in range(3):
-        bg[:, :, ch] = profile.bg_dark[ch] * (1.0 - mix) + profile.bg_mid[ch] * mix
-
-    # Warm studio key-light spotlight behind hero illustration
-    cx = 0.50 + (0.06 if variant % 2 == 0 else -0.06)
-    cy = 0.43
-    dist2 = ((x - cx) * 1.15) ** 2 + ((y - cy) * 1.35) ** 2
-    glow = np.exp(-dist2 * 5.2) * 0.28
-    for ch in range(3):
-        bg[:, :, ch] += profile.accent[ch] * glow
-
-    # Darken bottom 30% gently so captions always pop with high contrast
-    bot_scrim = np.clip((y - 0.64) / 0.36, 0.0, 1.0) * 0.52
-    bg *= (1.0 - bot_scrim)[:, :, None]
+    is_light = (layout_mode == 1)
+    flip = (((scene_index - 1) // 4) % 2 == 1)
+    x_dir = (1.0 - x) if flip else x
+    if layout_mode == 0:
+        # Layout 0: Deep Espresso Luxury Studio (directional key-light)
+        mix = np.clip(0.62 * (1.0 - y) + 0.38 * x_dir, 0.0, 1.0)
+        for ch in range(3):
+            bg[:, :, ch] = profile.bg_dark[ch] * (1.0 - mix) + profile.bg_mid[ch] * mix
+        cx = 0.64 if flip else 0.36
+        cy = 0.36 + (scene_index % 3) * 0.07
+        dist2 = ((x - cx) * 1.1) ** 2 + ((y - cy) * 1.3) ** 2
+        glow = np.exp(-dist2 * 4.8) * 0.34
+        for ch in range(3):
+            bg[:, :, ch] += profile.accent[ch] * glow
+        bot_scrim = np.clip((y - 0.65) / 0.35, 0.0, 1.0) * 0.52
+        bg *= (1.0 - bot_scrim)[:, :, None]
+    elif layout_mode == 1:
+        # Layout 1: Warm Cream Editorial Ad Card (high-contrast luxury print look + dark caption footer)
+        cream_top = np.array([245, 236, 224], dtype=np.float32)
+        cream_mid = np.array([214, 190, 160], dtype=np.float32)
+        mix = np.clip(0.55 * y + 0.45 * x_dir, 0.0, 1.0)
+        for ch in range(3):
+            bg[:, :, ch] = cream_top[ch] * (1.0 - mix) + cream_mid[ch] * mix
+        # Rich dark espresso footer band in bottom 28% so white/gold karaoke captions always pop!
+        footer_blend = np.clip((y - 0.69) / 0.06, 0.0, 1.0)
+        for ch in range(3):
+            bg[:, :, ch] = bg[:, :, ch] * (1.0 - footer_blend) + profile.bg_dark[ch] * footer_blend
+    elif layout_mode == 2:
+        # Layout 2: Split-Tone Caramel Header + Deep Espresso Body
+        split_y = 0.37 if flip else 0.33
+        header_mask = (y < split_y).astype(np.float32)
+        caramel_a = np.array([156, 88, 36], dtype=np.float32)
+        caramel_b = np.array([98, 52, 20], dtype=np.float32)
+        for ch in range(3):
+            top_c = caramel_a[ch] * (1.0 - x_dir) + caramel_b[ch] * x_dir
+            bot_c = profile.bg_dark[ch] * (0.65 + 0.35 * x_dir) + profile.bg_mid[ch] * (0.35 * (1.0 - x_dir))
+            bg[:, :, ch] = top_c * header_mask + bot_c * (1.0 - header_mask)
+    else:
+        # Layout 3: Asymmetric Mocha Diagonal Accent (flips left/right)
+        mix = np.clip(0.55 * x_dir + 0.45 * (1.0 - y), 0.0, 1.0)
+        for ch in range(3):
+            bg[:, :, ch] = profile.bg_dark[ch] * (1.0 - mix) + (profile.bg_mid[ch] + 16) * mix
+        diag = np.exp(-(((x_dir * 0.85 + y * 0.45) - (0.55 if flip else 0.72)) ** 2) * 16.0) * 0.34
+        for ch in range(3):
+            bg[:, :, ch] += profile.accent[ch] * diag
+        bot_scrim = np.clip((y - 0.64) / 0.36, 0.0, 1.0) * 0.55
+        bg *= (1.0 - bot_scrim)[:, :, None]
 
     img = Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
     draw = ImageDraw.Draw(img, "RGBA")
 
-    # Subtle architectural dot grid in upper/middle area
-    step = max(48, w // 14)
-    dot_col = (72, 50, 36, 255)
-    for gx in range(step, w - step + 1, step):
-        for gy in range(step, int(h * 0.72), step):
-            draw.ellipse([gx - 2, gy - 2, gx + 2, gy + 2], fill=dot_col)
+    if layout_mode == 0:
+        step = max(48, w // 14)
+        for gx in range(step, w - step + 1, step):
+            for gy in range(step, int(h * 0.70), step):
+                draw.ellipse([gx - 2, gy - 2, gx + 2, gy + 2], fill=(72, 50, 36, 255))
+    elif layout_mode == 2:
+        # Crisp gold divider line between split-tone header and body
+        div_y = int(h * 0.35)
+        draw.rectangle([0, div_y - 4, w, div_y + 4], fill=(*profile.accent_soft, 255))
+    elif layout_mode == 3:
+        # Left vertical editorial accent stripe
+        stripe_w = max(14, w // 90)
+        draw.rectangle([0, 0, stripe_w, int(h * 0.72)], fill=(*profile.accent, 255))
 
-    # Clean outer editorial hairline border
     pad = max(36, int(w * 0.045))
+    border_col = (*profile.bg_dark, 90) if is_light else (*profile.accent_soft, 70)
     draw.rounded_rectangle(
         [pad, pad, w - pad, h - pad],
         radius=max(24, int(w * 0.03)),
-        outline=(*profile.accent_soft, 55),
+        outline=border_col,
         width=max(2, w // 540),
     )
-    return img
+    return img, is_light
 
 
 def _draw_coffee_bean(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, angle_deg: float, fill: tuple[int, int, int, int], seam: tuple[int, int, int, int]) -> None:
@@ -319,7 +402,6 @@ def _draw_coffee_bean(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float,
         ly = r * 0.82 * math.sin(t)
         pts.append((cx + lx * ca - ly * sa, cy + lx * sa + ly * ca))
     draw.polygon(pts, fill=fill)
-    # Center S-curve seam
     seam_pts = []
     for k in range(-8, 9):
         u = k / 8.0
@@ -329,66 +411,77 @@ def _draw_coffee_bean(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float,
     draw.line(seam_pts, fill=seam, width=max(3, int(r * 0.14)))
 
 
+def _draw_coffee_beans_cluster(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile, is_light: bool) -> None:
+    """Draw a bold hero cluster of roasted single-origin coffee beans inside a craft emblem."""
+    s = scale
+    ring_fill = (224, 206, 184, 255) if is_light else (46, 28, 17, 255)
+    draw.ellipse(
+        [cx - int(225 * s), cy - int(225 * s), cx + int(225 * s), cy + int(225 * s)],
+        fill=ring_fill,
+        outline=(*profile.accent, 235),
+        width=max(5, int(6 * s)),
+    )
+    bean_dark = (58, 30, 15, 255)
+    bean_mid = (92, 50, 26, 255)
+    seam_col = (*profile.accent_soft, 230)
+    _draw_coffee_bean(draw, cx - 85 * s, cy - 55 * s, 56 * s, -24, bean_dark, seam_col)
+    _draw_coffee_bean(draw, cx + 82 * s, cy - 45 * s, 54 * s, 28, bean_mid, seam_col)
+    _draw_coffee_bean(draw, cx, cy + 52 * s, 62 * s, -8, bean_dark, seam_col)
+    _draw_coffee_bean(draw, cx - 120 * s, cy + 80 * s, 32 * s, 40, bean_mid, seam_col)
+    _draw_coffee_bean(draw, cx + 125 * s, cy + 78 * s, 34 * s, -36, bean_dark, seam_col)
+
+
 def _draw_coffee_bottle(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile) -> None:
     """Draw a sleek minimalist cold-brew concentrate bottle with label and roasted beans."""
     s = scale
-    # Soft pedestal glow ring
     draw.ellipse(
         [cx - int(220 * s), cy + int(195 * s), cx + int(220 * s), cy + int(255 * s)],
         fill=(78, 46, 24, 210),
     )
-    # Decorative halo circle behind bottle
     draw.ellipse(
         [cx - int(230 * s), cy - int(230 * s), cx + int(230 * s), cy + int(230 * s)],
-        outline=(*profile.accent_soft, 95),
+        outline=(*profile.accent, 195),
         width=max(4, int(5 * s)),
     )
-    # Floating coffee beans around bottle
-    bean_fill = (82, 46, 26, 235)
-    bean_seam = (*profile.accent_soft, 180)
+    bean_fill = (82, 46, 26, 245)
+    bean_seam = (*profile.accent_soft, 200)
     _draw_coffee_bean(draw, cx - 185 * s, cy - 110 * s, 26 * s, -28, bean_fill, bean_seam)
     _draw_coffee_bean(draw, cx + 190 * s, cy - 70 * s, 28 * s, 32, bean_fill, bean_seam)
     _draw_coffee_bean(draw, cx - 170 * s, cy + 120 * s, 22 * s, 18, bean_fill, bean_seam)
     _draw_coffee_bean(draw, cx + 175 * s, cy + 135 * s, 24 * s, -22, bean_fill, bean_seam)
 
-    # Bottle cap
     cap_w, cap_h = int(76 * s), int(42 * s)
     draw.rounded_rectangle(
         [cx - cap_w // 2, cy - int(245 * s), cx + cap_w // 2, cy - int(245 * s) + cap_h],
         radius=int(10 * s),
         fill=(*profile.accent_soft, 255),
     )
-    # Bottle neck
     neck_w = int(66 * s)
     draw.rectangle(
         [cx - neck_w // 2, cy - int(206 * s), cx + neck_w // 2, cy - int(125 * s)],
         fill=(56, 30, 16, 255),
-        outline=(*profile.accent, 190),
+        outline=(*profile.accent, 210),
         width=max(2, int(3 * s)),
     )
-    # Bottle shoulders + body
     bw = int(200 * s)
     draw.rounded_rectangle(
         [cx - bw // 2, cy - int(130 * s), cx + bw // 2, cy + int(220 * s)],
         radius=int(46 * s),
         fill=(38, 20, 11, 255),
-        outline=(*profile.accent, 210),
+        outline=(*profile.accent, 220),
         width=max(3, int(4 * s)),
     )
-    # Glass specular highlight strip on left
     draw.rounded_rectangle(
         [cx - bw // 2 + int(18 * s), cy - int(95 * s), cx - bw // 2 + int(34 * s), cy + int(175 * s)],
         radius=int(8 * s),
-        fill=(115, 76, 48, 190),
+        fill=(115, 76, 48, 210),
     )
-    # Minimalist matte cream label
     lw = int(172 * s)
     draw.rounded_rectangle(
         [cx - lw // 2, cy - int(55 * s), cx + lw // 2, cy + int(145 * s)],
         radius=int(14 * s),
-        fill=(*profile.cream, 248),
+        fill=(*profile.cream, 255),
     )
-    # Accent stripe on label
     draw.rectangle(
         [cx - lw // 2, cy - int(55 * s), cx + lw // 2, cy - int(35 * s)],
         fill=(*profile.accent, 255),
@@ -400,40 +493,35 @@ def _draw_coffee_bottle(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: floa
     draw.text((cx, cy + int(95 * s)), "CONCENTRATE", font=f_sub, fill=(90, 65, 48, 255), anchor="mm")
 
 
-def _draw_iced_glass(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile) -> None:
+def _draw_iced_glass(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile, is_light: bool) -> None:
     """Draw a crystal iced cold-brew glass with ice cubes, straw, and splash droplets."""
     s = scale
-    # Halo ring
+    ring_fill = (224, 206, 184, 255) if is_light else (52, 31, 18, 235)
     draw.ellipse(
         [cx - int(225 * s), cy - int(225 * s), cx + int(225 * s), cy + int(225 * s)],
-        fill=(52, 31, 18, 220),
-        outline=(*profile.accent_soft, 90),
-        width=max(3, int(4 * s)),
+        fill=ring_fill,
+        outline=(*profile.accent, 210),
+        width=max(3, int(5 * s)),
     )
-    # Reusable straw angled behind rim
     draw.line(
         [(cx + int(25 * s), cy - int(250 * s)), (cx - int(35 * s), cy + int(160 * s))],
-        fill=(*profile.accent_soft, 240),
+        fill=(*profile.accent, 255),
         width=max(8, int(14 * s)),
     )
-    # Glass trapezoid body
     top_w, bot_w = int(125 * s), int(92 * s)
     top_y, bot_y = cy - int(150 * s), cy + int(200 * s)
     glass_poly = [(cx - top_w, top_y), (cx + top_w, top_y), (cx + bot_w, bot_y), (cx - bot_w, bot_y)]
-    draw.polygon(glass_poly, fill=(72, 46, 30, 235), outline=(*profile.cream, 180))
+    draw.polygon(glass_poly, fill=(72, 46, 30, 240), outline=(*profile.cream, 220))
 
-    # Rich cold brew liquid inside
     liq_top = cy - int(95 * s)
     liq_tw = int(112 * s)
     liq_bw = int(84 * s)
     liq_poly = [(cx - liq_tw, liq_top), (cx + liq_tw, liq_top), (cx + liq_bw, bot_y - int(10 * s)), (cx - liq_bw, bot_y - int(10 * s))]
-    draw.polygon(liq_poly, fill=(58, 30, 15, 245))
+    draw.polygon(liq_poly, fill=(58, 30, 15, 255))
 
-    # Creamy swirl layer at top of liquid
     swirl_poly = [(cx - liq_tw, liq_top), (cx + liq_tw, liq_top), (cx + int(104 * s), liq_top + int(70 * s)), (cx - int(104 * s), liq_top + int(70 * s))]
-    draw.polygon(swirl_poly, fill=(196, 142, 92, 210))
+    draw.polygon(swirl_poly, fill=(196, 142, 92, 235))
 
-    # Ice cubes floating at top
     for ix, iy in ((-52, -72), (18, -82), (-15, -28), (44, -22)):
         x0 = cx + int(ix * s)
         y0 = cy + int(iy * s)
@@ -441,15 +529,14 @@ def _draw_iced_glass(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, 
         draw.rounded_rectangle(
             [x0, y0, x0 + sz, y0 + sz],
             radius=int(10 * s),
-            fill=(212, 224, 238, 230),
-            outline=(255, 255, 255, 225),
+            fill=(220, 230, 242, 240),
+            outline=(255, 255, 255, 255),
             width=max(2, int(3 * s)),
         )
-    # Condensation droplets
     for dx, dy, dr in ((-145, -40, 8), (150, 20, 10), (-135, 95, 7), (140, -90, 6)):
         draw.ellipse(
             [cx + int((dx - dr) * s), cy + int((dy - dr) * s), cx + int((dx + dr) * s), cy + int((dy + dr) * s)],
-            fill=(*profile.accent_soft, 160),
+            fill=(*profile.accent, 210),
         )
 
 
@@ -457,18 +544,14 @@ def _draw_stopwatch(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, p
     """Draw a sleek precision stopwatch dial showing '30s' with glowing progress arc."""
     s = scale
     r = int(195 * s)
-    # Top button & crown
     draw.rounded_rectangle(
         [cx - int(34 * s), cy - r - int(55 * s), cx + int(34 * s), cy - r - int(15 * s)],
         radius=int(10 * s),
         fill=(*profile.accent_soft, 255),
     )
     draw.rectangle([cx - int(14 * s), cy - r - int(18 * s), cx + int(14 * s), cy - r + int(6 * s)], fill=(*profile.accent, 255))
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(*profile.bg_dark, 255), outline=(*profile.accent_soft, 160), width=max(4, int(6 * s)))
 
-    # Outer bezel
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(*profile.bg_dark, 235), outline=(*profile.cream, 70), width=max(4, int(6 * s)))
-
-    # Progress arc (0 -> 270 deg)
     arc_pad = int(20 * s)
     draw.arc(
         [cx - r + arc_pad, cy - r + arc_pad, cx + r - arc_pad, cy + r - arc_pad],
@@ -477,27 +560,23 @@ def _draw_stopwatch(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, p
         fill=(*profile.accent, 255),
         width=max(10, int(18 * s)),
     )
-
-    # Dial tick marks
     for deg in range(0, 360, 30):
         rad = math.radians(deg)
         r1 = r - int(46 * s)
         r2 = r - int(32 * s)
         draw.line(
             [(cx + r1 * math.cos(rad), cy + r1 * math.sin(rad)), (cx + r2 * math.cos(rad), cy + r2 * math.sin(rad))],
-            fill=(*profile.cream, 150),
+            fill=(*profile.cream, 180),
             width=max(3, int(4 * s)),
         )
-
-    # Big center readout
     f_big = _load_font(max(44, int(92 * s)), bold=True)
     f_lbl = _load_font(max(18, int(24 * s)), bold=True)
     draw.text((cx, cy - int(12 * s)), label, font=f_big, fill=(*profile.cream, 255), anchor="mm")
     draw.text((cx, cy + int(56 * s)), "PREP TIME", font=f_lbl, fill=(*profile.accent_soft, 255), anchor="mm")
 
 
-def _draw_benefits_cards(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile, pills: list[str]) -> None:
-    """Draw 3 stacked commercial benefit cards with glowing check badges."""
+def _draw_benefits_cards(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile, pills: list[str], is_light: bool) -> None:
+    """Draw 3 stacked commercial benefit cards with check badges."""
     s = scale
     card_w = int(680 * s)
     card_h = int(106 * s)
@@ -505,6 +584,7 @@ def _draw_benefits_cards(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: flo
     total_h = 3 * card_h + 2 * gap
     start_y = cy - total_h // 2
 
+    card_bg = (36, 22, 14, 255) if is_light else (46, 29, 19, 255)
     f_item = _load_font(max(22, int(34 * s)), bold=True)
     for idx, text in enumerate(pills[:3]):
         y0 = start_y + idx * (card_h + gap)
@@ -512,11 +592,10 @@ def _draw_benefits_cards(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: flo
         draw.rounded_rectangle(
             [x0, y0, x0 + card_w, y0 + card_h],
             radius=int(24 * s),
-            fill=(46, 29, 19, 245),
-            outline=(*profile.accent_soft, 145),
+            fill=card_bg,
+            outline=(*profile.accent_soft, 175),
             width=max(2, int(3 * s)),
         )
-        # Checkmark badge circle
         bx = x0 + int(62 * s)
         by = y0 + card_h // 2
         br = int(30 * s)
@@ -532,24 +611,22 @@ def _draw_benefits_cards(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: flo
 def _draw_cta_card(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile) -> None:
     """Draw a high-converting commercial CTA end-card with brand mark and pill button."""
     s = scale
-    # Card container
     cw, ch = int(740 * s), int(380 * s)
     draw.rounded_rectangle(
         [cx - cw // 2, cy - ch // 2, cx + cw // 2, cy + ch // 2],
         radius=int(36 * s),
-        fill=(40, 25, 16, 245),
-        outline=(*profile.accent, 195),
+        fill=(40, 25, 16, 255),
+        outline=(*profile.accent, 215),
         width=max(3, int(4 * s)),
     )
-    f_brand = _load_font(max(30, int(52 * s)), bold=True)
+    f_brand = _load_font(max(30, int(48 * s)), bold=True)
     f_sub = _load_font(max(18, int(26 * s)), bold=False)
     f_btn = _load_font(max(24, int(36 * s)), bold=True)
 
     draw.text((cx, cy - int(105 * s)), profile.brand_name, font=f_brand, fill=(*profile.cream, 255), anchor="mm")
     draw.text((cx, cy - int(45 * s)), profile.tagline, font=f_sub, fill=(*profile.accent_soft, 255), anchor="mm")
 
-    # Glowing CTA Pill Button
-    bw, bh = int(460 * s), int(96 * s)
+    bw, bh = int(480 * s), int(96 * s)
     by = cy + int(72 * s)
     draw.rounded_rectangle(
         [cx - bw // 2, by - bh // 2, cx + bw // 2, by + bh // 2],
@@ -563,9 +640,9 @@ def _draw_product_hero(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float
     """Draw a sleek generic commercial hero emblem/card for non-coffee products."""
     s = scale
     r = int(190 * s)
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(52, 31, 18, 220), outline=(*profile.accent_soft, 160), width=max(4, int(5 * s)))
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(52, 31, 18, 240), outline=(*profile.accent_soft, 200), width=max(4, int(5 * s)))
     r2 = int(135 * s)
-    draw.ellipse([cx - r2, cy - r2, cx + r2, cy + r2], fill=(*profile.bg_dark, 230), outline=(*profile.accent, 220), width=max(3, int(4 * s)))
+    draw.ellipse([cx - r2, cy - r2, cx + r2, cy + r2], fill=(*profile.bg_dark, 255), outline=(*profile.accent, 235), width=max(3, int(4 * s)))
     f_m = _load_font(max(36, int(60 * s)), bold=True)
     draw.text((cx, cy), profile.short_mark, font=f_m, fill=(*profile.cream, 255), anchor="mm")
 
@@ -593,21 +670,32 @@ def render_brand_scene(
     height: int = 1920,
     is_first: bool = False,
     is_last: bool = False,
+    prev_illus: str = "",
+    used_headlines: set[str] | None = None,
 ) -> tuple[Image.Image, dict[str, Any]]:
     """Render a crisp 2x-supersampled commercial brand/motion-graphics frame matched to the scene."""
     ss = 2
     W, H = width * ss, height * ss
-    img = _draw_background(W, H, profile, variant=scene.index)
+    # Cycle through 4 genuinely distinct commercial studio layouts so consecutive & non-consecutive scenes never collide perceptually
+    layout_mode = 0 if is_first else (2 if is_last else ((scene.index - 1) % 4))
+    img, is_light = _draw_background(W, H, profile, layout_mode=layout_mode, scene_index=scene.index)
     draw = ImageDraw.Draw(img, "RGBA")
 
-    illus = _pick_illustration_type(scene, profile, is_first=is_first, is_last=is_last)
-    headline, eyebrow = _extract_scene_headline(scene, profile, illus)
+    illus = _pick_illustration_type(scene, profile, is_first=is_first, is_last=is_last, prev_illus=prev_illus)
+    headline, eyebrow = _extract_scene_headline(scene, profile, illus, used_headlines=used_headlines)
+    if used_headlines is not None:
+        used_headlines.add(headline)
 
     is_landscape = width > height
     scale = (min(W, H) / 1080.0) * (0.58 if is_landscape else 0.92)
 
+    text_primary = (*profile.bg_dark, 255) if is_light else (*profile.cream, 255)
+    text_eyebrow = (165, 86, 26, 255) if is_light else (*profile.accent_soft, 255)
+    pill_bg = (*profile.bg_dark, 255) if is_light else (40, 25, 16, 255)
+    pill_fg = (*profile.cream, 255)
+
     # Top Brand Wordmark Pill
-    pill_y = int(H * (0.11 if not is_landscape else 0.12))
+    pill_y = int(H * (0.105 if not is_landscape else 0.12))
     f_pill = _load_font(max(24, int(30 * scale)), bold=True)
     bbox = draw.textbbox((0, 0), profile.brand_name, font=f_pill)
     tw = bbox[2] - bbox[0]
@@ -616,55 +704,59 @@ def render_brand_scene(
     draw.rounded_rectangle(
         [W // 2 - pw // 2, pill_y - ph // 2, W // 2 + pw // 2, pill_y + ph // 2],
         radius=ph // 2,
-        fill=(40, 25, 16, 245),
-        outline=(*profile.accent_soft, 140),
+        fill=pill_bg,
+        outline=(*profile.accent_soft, 180),
         width=max(2, int(3 * scale)),
     )
-    draw.text((W // 2, pill_y), profile.brand_name, font=f_pill, fill=(*profile.cream, 255), anchor="mm")
+    draw.text((W // 2, pill_y), profile.brand_name, font=f_pill, fill=pill_fg, anchor="mm")
 
     # Eyebrow + Bold Scene Headline
-    eyebrow_y = int(H * (0.195 if not is_landscape else 0.23))
+    eyebrow_y = int(H * (0.19 if not is_landscape else 0.23))
     f_eye = _load_font(max(22, int(28 * scale)), bold=True)
-    draw.text((W // 2, eyebrow_y), eyebrow, font=f_eye, fill=(*profile.accent_soft, 255), anchor="mm")
+    draw.text((W // 2, eyebrow_y), eyebrow, font=f_eye, fill=text_eyebrow, anchor="mm")
 
     hl_lines = _wrap_text(headline, max_chars=22 if is_landscape else 15)
     f_hl = _load_font(max(48, int(82 * scale)), bold=True)
-    hl_y = int(H * (0.265 if not is_landscape else 0.34))
+    hl_y = int(H * (0.258 if not is_landscape else 0.34))
     line_step = int(96 * scale)
     for i, ln in enumerate(hl_lines):
-        draw.text((W // 2, hl_y + i * line_step), ln, font=f_hl, fill=(*profile.cream, 255), anchor="mm")
+        draw.text((W // 2, hl_y + i * line_step), ln, font=f_hl, fill=text_primary, anchor="mm")
 
-    # Accent divider bar under headline
-    bar_y = hl_y + len(hl_lines) * line_step - int(18 * scale)
-    bar_w = int(140 * scale)
-    draw.rounded_rectangle(
-        [W // 2 - bar_w // 2, bar_y, W // 2 + bar_w // 2, bar_y + int(10 * scale)],
-        radius=int(5 * scale),
-        fill=(*profile.accent, 255),
-    )
+    # Accent divider bar under headline (skip on split-tone layout 2 since it already has a horizontal divider)
+    if layout_mode != 2:
+        bar_y = hl_y + len(hl_lines) * line_step - int(18 * scale)
+        bar_w = int(140 * scale)
+        draw.rounded_rectangle(
+            [W // 2 - bar_w // 2, bar_y, W // 2 + bar_w // 2, bar_y + int(10 * scale)],
+            radius=int(5 * scale),
+            fill=(*profile.accent, 255),
+        )
 
-    # Center Hero Illustration (kept cleanly above caption area y < 0.72*H)
+    # Center Hero Illustration (kept cleanly above caption area y < 0.70*H)
     hero_cx = W // 2
     hero_cy = int(H * (0.515 if not is_landscape else 0.64))
     pills: list[str] = []
     if illus == "coffee_bottle":
         _draw_coffee_bottle(draw, hero_cx, hero_cy, scale, profile)
-        illus_tags = ["coffee", "cold", "brew", "bottle", "concentrate", "beans", "roast", "drink"]
+        illus_tags = ["coffee", "cold", "brew", "bottle", "concentrate", "beans", "roast", "drink", "compact", "servings"]
+    elif illus == "coffee_beans":
+        _draw_coffee_beans_cluster(draw, hero_cx, hero_cy, scale, profile, is_light)
+        illus_tags = ["coffee", "beans", "roast", "small-batch", "origin", "craft", "flavor", "brew", "smooth"]
     elif illus == "iced_glass":
-        _draw_iced_glass(draw, hero_cx, hero_cy, scale, profile)
-        illus_tags = ["coffee", "cold", "brew", "ice", "glass", "pour", "concentrate", "smooth", "refresh"]
+        _draw_iced_glass(draw, hero_cx, hero_cy, scale, profile, is_light)
+        illus_tags = ["coffee", "cold", "brew", "ice", "glass", "pour", "concentrate", "smooth", "refresh", "sip", "crisp"]
     elif illus == "stopwatch":
         m = re.search(r"\b(\d+)\s*(?:second|sec|s)\b", scene.narration.lower())
         sec_lbl = f"{m.group(1)}s" if m else "30s"
         _draw_stopwatch(draw, hero_cx, hero_cy, scale, profile, label=sec_lbl)
-        illus_tags = ["seconds", "30", "fast", "quick", "instant", "time", "morning", "stopwatch", "speed"]
+        illus_tags = ["seconds", "30", "fast", "quick", "instant", "time", "morning", "stopwatch", "speed", "ready"]
     elif illus == "benefits":
         pills = _extract_benefit_pills(scene, profile)
-        _draw_benefits_cards(draw, hero_cx, hero_cy, scale, profile, pills)
-        illus_tags = ["focus", "energy", "smooth", "zero", "crash", "benefits", "clean", "productivity", "quality"]
+        _draw_benefits_cards(draw, hero_cx, hero_cy, scale, profile, pills, is_light)
+        illus_tags = ["focus", "energy", "smooth", "zero", "crash", "benefits", "clean", "productivity", "quality", "sugar"]
     elif illus == "cta":
         _draw_cta_card(draw, hero_cx, hero_cy, scale, profile)
-        illus_tags = ["order", "today", "try", "shop", "now", "buy", "launch", "offer", profile.short_mark.lower()]
+        illus_tags = ["order", "today", "try", "shop", "now", "buy", "launch", "offer", "upgrade", profile.short_mark.lower()]
     else:
         _draw_product_hero(draw, hero_cx, hero_cy, scale, profile)
         illus_tags = ["brand", "product", "premium", profile.short_mark.lower()]
@@ -673,6 +765,7 @@ def render_brand_scene(
     meta = {
         "brand_name": profile.brand_name,
         "category": profile.category,
+        "layout_mode": layout_mode,
         "rendered_headline": headline,
         "eyebrow": eyebrow,
         "illustration_type": illus,
@@ -710,18 +803,16 @@ def score_brand_scene_relevance(scene: Scene, meta: dict[str, Any], topic: str =
     illus_topic_overlap = len(illus_tags & topic_tokens)
     pill_overlap = len(pill_tokens & narr_tokens)
 
-    # Prefix matches for morphological variants (e.g. roast/roasters, second/seconds)
     prefix_hits = 0
     for t in (hl_tokens | illus_tags):
         if len(t) >= 4 and any(nt.startswith(t[:4]) or t.startswith(nt[:4]) for nt in narr_tokens if len(nt) >= 4):
             prefix_hits += 1
 
-    # Strict check: if zero overlap with narration AND zero prefix hits, it's mismatched!
     if hl_narr_overlap == 0 and illus_narr_overlap == 0 and pill_overlap == 0 and prefix_hits == 0:
         return 35 + min(15, (hl_topic_overlap + illus_topic_overlap) * 5)
 
     score = (
-        48
+        52
         + min(20, hl_narr_overlap * 10)
         + min(18, illus_narr_overlap * 9)
         + min(8, pill_overlap * 4)
