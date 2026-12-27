@@ -267,7 +267,7 @@ def render_script_to_video(
     ass_path = build_ass_subtitles(
         words,
         work / "captions.ass",
-        title="" if is_brand_promo else plan.title,
+        title="" if (is_brand_promo or str(getattr(cfg, "genre", "") or "") == "business_finance") else plan.title,
         style=cfg.caption_style,
         width=cfg.width,
         height=cfg.height,

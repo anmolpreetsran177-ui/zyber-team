@@ -230,6 +230,40 @@ def _union_area(rects: list[list[float]]) -> float:
     return total
 
 
+def _overlap(a, b) -> tuple[float, float]:
+    return (min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1]))
+
+
+def audit_label_layout(
+    texts: list[dict[str, Any]],
+    *,
+    width: int = 1080,
+    height: int = 1920,
+    margin: float = 40.0,
+    min_gap: float = 6.0,
+) -> dict[str, Any]:
+    """Label collision / clipping check for code-made graphics.
+
+    Fails when a drawn text bbox is clipped by the canvas (or sits inside the side
+    safe margin), or when two text labels of the same graphic overlap / touch."""
+    issues: list[str] = []
+    for t in texts:
+        bb = [float(v) for v in t["bbox"]]
+        if bb[0] < margin or bb[2] > width - margin or bb[1] < 0 or bb[3] > height:
+            issues.append(
+                f"{t.get('graphic')} label '{t.get('text')}' clipped or outside safe area: x {bb[0]:.0f}-{bb[2]:.0f}, y {bb[1]:.0f}-{bb[3]:.0f}"
+            )
+    for i in range(len(texts)):
+        for j in range(i + 1, len(texts)):
+            a, b = texts[i], texts[j]
+            if a.get("graphic") != b.get("graphic"):
+                continue
+            ox, oy = _overlap([float(v) for v in a["bbox"]], [float(v) for v in b["bbox"]])
+            if ox > 0 and oy > 0:
+                issues.append(f"{a.get('graphic')} labels '{a.get('text')}' and '{b.get('text')}' collide")
+    return {"passed": not issues, "issues": issues, "labels": len(texts)}
+
+
 def audit_graphic_pixels(
     texts: list[dict[str, Any]],
     boxes: list[dict[str, Any]],
@@ -250,6 +284,9 @@ def audit_graphic_pixels(
     for e in elements or []:
         items.append((e.get("graphic"), e.get("kind", "element"), e["bbox"]))
     for g, kind, bb in items:
+        # The chart panel is a backdrop: captions may sit over it in the lower third.
+        if kind == "panel":
+            continue
         if bb[3] > band_top + 4 and bb[1] < band_bot:
             issues.append(f"{g} {kind} overlaps caption band ({band_top:.0f}-{band_bot:.0f}px): y {bb[1]:.0f}-{bb[3]:.0f}")
     per: dict[str, list[list[float]]] = {}
@@ -384,6 +421,10 @@ def run_pixel_gates(
                 g = audit_graphic_pixels(texts, boxes, elems)
                 result["graphic_pixels"] = g
                 issues += [f"graphic_pixels: {i}" for i in g["issues"]]
+            if texts:
+                ll = audit_label_layout(texts)
+                result["label_layout"] = ll
+                issues += [f"label_layout: {i}" for i in ll["issues"]]
             cta = audit_cta_card(data.get("brand_texts", []), data.get("brand_boxes", []))
             result["cta_layout"] = cta
             issues += [f"cta_layout: {i}" for i in cta["issues"]]

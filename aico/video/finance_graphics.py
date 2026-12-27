@@ -98,6 +98,9 @@ def extract_figures(text: str) -> list[dict[str, Any]]:
 def _headline_text(narr: str) -> str:
     s = narr.strip().rstrip(".")
     if s[:1].islower():
+        full = s[:1].upper() + s[1:]
+        if len(full.split()) <= 11:
+            return full.replace(",", "")
         figs = extract_figures(s)
         if figs:
             return " ".join(f["label"] for f in figs[:2])
@@ -321,10 +324,10 @@ def render_finance_chart_scene(
         bb = d.textbbox(xy, s, font=font)
         FINANCE_LAYOUT_LOG.append({"graphic": name, "text": s, "bbox": [round(float(v), 1) for v in bb], "size_px": font.size, "role": role})
 
-    text((safe + 16, 400), "BUSINESS & FINANCE", _font(48), EMERALD)
+    text((safe + 16, 170), "BUSINESS & FINANCE", _font(52), EMERALD)
     head = _headline_text(scene.narration)
-    hf = _font(76)
-    y = 470
+    hf = _font(80)
+    y = 250
     lines = _wrap_px(head, hf, width - 2 * safe - 16)
     while len(lines) > 2 and hf.size > 44:
         hf = _font(hf.size - 6)
@@ -342,16 +345,19 @@ def render_finance_chart_scene(
 
     if chart in ("progress", "hbar", "stacked", "hero"):
         return _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width, height, highlight_year, head)
-    gx0, gy0, gx1, gy1 = 250, y + 150, width - safe - 30, 1150
-    gy0 = max(gy0, 640)
-    panel = [safe - 30, max(640, int(y + 30 + 58)), width - safe + 30, 1262]
+    panel_top = max(520, int(y + 30 + 70))
+    panel = [safe - 30, panel_top, width - safe + 30, 1850]
+    gx0, gx1 = 250, width - safe - 30
+    gy0 = panel_top + 150
+    gy1 = 1180
     if chart != "bar":
         d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
     else:
         # open layout: no panel, faint full-width bands behind the bars
-        for k in range(0, 5):
-            yb = max(760, y + 100) + k * 100
-            d.rectangle([0, yb, width, yb + 48], fill=(58, 30, 66))
+        for k in range(0, 9):
+            yb = panel_top + 60 + k * 140
+            if yb + 60 < 1850:
+                d.rectangle([0, yb, width, yb + 60], fill=(58, 30, 66))
     FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "panel", "bbox": [float(v) for v in panel]})
     _chart_axes(d, name, gx0, gy0, gx1, gy1)
     vmax = max(vals) * 1.12
@@ -378,10 +384,11 @@ def render_finance_chart_scene(
             box = [x - bw // 2, py(v), x + bw // 2, gy1]
             d.rectangle(box, fill=col)
             FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [float(b) for b in box]})
-            if yr % 2 == 1 or (highlight_year is not None and yr == highlight_year):
-                lf = _font(40)
+            if yr == years or (highlight_year is not None and yr == highlight_year) or (highlight_year is None and yr == 0):
+                lf = _font(52)
                 lab = f"${v:,.0f}"
-                text((x - lf.getlength(lab) / 2, py(v) - 52), lab, lf, GOLD if yr == highlight_year else WHITE)
+                lx = min(max(x - lf.getlength(lab) / 2, gx0 + 4), gx1 - lf.getlength(lab))
+                text((lx, py(v) - 70), lab, lf, GOLD if yr == highlight_year else WHITE)
     else:
         pts = [(px(yr), py(v)) for yr, v in enumerate(vals)]
         # shaded area under the curve counts as content
@@ -395,19 +402,24 @@ def render_finance_chart_scene(
         if highlight_year is not None:
             x, yy = pts[highlight_year]
             lab = f"Year {highlight_year}: ${vals[highlight_year]:,.0f}"
-            lf = _font(50)
-            tx = min(max(gx0 + 10, x - lf.getlength(lab) / 2), gx1 - lf.getlength(lab))
-            text((tx, max(gy0, yy - 80)), lab, lf, GOLD)
+            lf = _font(58)
+            # upper-left of the plot is empty above a rising compound curve
+            lx0, ly0 = gx0 + 40, gy0 + 30
+            text((lx0, ly0), lab, lf, GOLD)
+            lw = lf.getlength(lab)
+            d.line([(lx0 + lw * 0.5, ly0 + 76), (x, yy - 22)], fill=GOLD, width=4)
+            d.ellipse([x - 20, yy - 20, x + 20, yy + 20], outline=GOLD, width=5)
         else:
             lab = f"Year {years}: ${vals[-1]:,.0f}"
-            lf = _font(50)
+            lf = _font(60)
             x, yy = pts[-1]
-            text((x - lf.getlength(lab) - 20, yy + 20), lab, lf, EMERALD)
+            # sit in the empty upper-right area above the rising curve
+            text((x - lf.getlength(lab), max(gy0 - 10, yy - 260)), lab, lf, EMERALD)
     xf = _font(42)
     for yr in range(0, years + 1, 2 if years > 6 else 1):
         lab = str(yr)
-        text((px(yr) - xf.getlength(lab) / 2, gy1 + 16), lab, xf, SLATE)
-    text((gx0 + (gx1 - gx0) / 2 - 60, gy1 + 70), "Years", _font(44), SLATE)
+        text((px(yr) - xf.getlength(lab) / 2, gy1 + 18), lab, xf, SLATE)
+    text((gx0 + (gx1 - gx0) / 2 - 60, gy1 + 50), "Years", _font(46), SLATE)
     meta = {
         "illustration_type": f"finance_{chart}_chart_{scene.index}",
         "rendered_headline": head,
@@ -424,11 +436,11 @@ def _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width,
     vals = series["values"]
     years = series["years"]
     principal = series["principal"]
-    panel = [safe - 30, max(640, int(y + 30 + 58)), width - safe + 30, 1262]
+    panel = [safe - 30, max(520, int(y + 30 + 70)), width - safe + 30, 1850]
     d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
     FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "panel", "bbox": [float(v) for v in panel]})
-    top = max(y + 80, 720, panel[1] + 36)
-    bottom = 1200
+    top = panel[1] + 60
+    bottom = 1180
     if chart == "progress":
         rows = list(range(0, min(years, 5) + 1))
         rh = int((bottom - top) / len(rows)) - 12
@@ -478,7 +490,7 @@ def _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width,
         n = years + 1
         slot = (width - safe - 30 - gx0) / n
         mx = max(vals) * 1.1
-        base_top = top + 40
+        base_top = top + 120
         d.line([(gx0, gy1), (width - safe - 20, gy1)], fill=SLATE, width=4)
         for yr, v in enumerate(vals):
             x = int(gx0 + yr * slot + slot * 0.15)
@@ -491,7 +503,14 @@ def _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width,
             FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [x, gy1 - hv, x + bw, gy1]})
             if yr % 2 == 0:
                 text((x, gy1 + 12), str(yr), _font(40), SLATE)
-        text((gx0, top - 20), "Blue: money put in    Gold: interest earned", _font(42), WHITE)
+        # legend as two swatch rows inside the panel, never clipped at the right edge
+        ly = panel[1] + 30
+        for k, (col, lab) in enumerate(((BLUE, "Blue: money put in"), (GOLD, "Gold: interest earned"))):
+            lx = gx0
+            lyk = ly + k * 62
+            d.rounded_rectangle([lx, lyk + 8, lx + 40, lyk + 44], radius=8, fill=col)
+            FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "swatch", "bbox": [lx, lyk + 8, lx + 40, lyk + 44]})
+            text((lx + 54, lyk), lab, _font(42), WHITE)
     meta = {
         "illustration_type": f"finance_{chart}_chart_{scene.index}",
         "rendered_headline": head,
