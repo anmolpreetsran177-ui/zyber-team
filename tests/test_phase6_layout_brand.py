@@ -36,6 +36,8 @@ def test_caption_box_is_opaque_and_highlight_not_scaled(tmp_path):
 
 
 def test_stored_brand_overrides_generated_profile():
+    import pytest
+    pytest.importorskip("numpy")
     from aico.video import visuals
     import inspect
     src = inspect.getsource(visuals.acquire_scene_visuals)
