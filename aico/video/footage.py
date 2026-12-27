@@ -813,13 +813,15 @@ def render_brand_cta_card(
             return ImageFont.truetype(font_path, sz)
         return ImageFont.load_default()
 
-    # Optional client logo centered near top
-    y_cursor = int(H * 0.15)
+    # Optional client logo centered near top. Square/landscape cards start higher so the CTA button
+    # can sit above the burned-in caption band.
+    y_cursor = int(H * 0.15) if H > W * 1.3 else (int(H * 0.045) if H == W else int(H * 0.07))
+    square = H == W
     if brand.logo_path and Path(brand.logo_path).is_file():
         try:
             with Image.open(brand.logo_path) as logo_im:
                 logo_rgba = logo_im.convert("RGBA")
-                max_logo = int(short_side * 0.24)
+                max_logo = int(short_side * (0.15 if square else 0.24))
                 logo_rgba.thumbnail((max_logo, max_logo), Image.Resampling.LANCZOS)
                 lx = (W - logo_rgba.width) // 2
                 img.paste(logo_rgba, (lx, y_cursor), logo_rgba)
@@ -841,7 +843,7 @@ def render_brand_cta_card(
     y_cursor += int(H * 0.045)
 
     # Wrapped headline
-    hl_font = _font(max(48, int(short_side * 0.072)))
+    hl_font = _font(max(48, int(short_side * (0.058 if square else 0.072))))
     max_text_w = int(W * 0.78)
     words = (headline or brand.tagline or brand.brand_name).split()
     lines: list[str] = []
@@ -894,7 +896,16 @@ def render_brand_cta_card(
     btn_w = min(int(W * 0.78), ctw + int(short_side * 0.14))
     btn_h = cth + int(short_side * 0.065)
     bx0 = (W - btn_w) // 2
-    by0 = min(H - pad - btn_h - int(H * 0.04), max(y_cursor + int(H * 0.015), int(H * 0.68)))
+    # Keep the CTA button above the burned-in lower-third caption band (captions previously covered it).
+    if H > W * 1.3:  # 9:16: MarginV 350 + up to 2 lines of ~126px
+        caption_band_top = H - 350 - 2 * 140 - 30
+    elif H == W:  # 1:1: MarginV 110 + up to 2 boxed lines of ~78px (measured caption top ~0.66H)
+        caption_band_top = int(H * 0.66)
+    else:  # 16:9: MarginV 80 + up to 2 lines of ~60px
+        caption_band_top = H - 80 - 2 * 75 - 24
+    by0 = y_cursor + int(H * 0.015)
+    by0 = min(by0, caption_band_top - btn_h - 12)
+    # Never push the button back down into the caption band; it may sit right under the subline.
     draw.rounded_rectangle([bx0, by0, bx0 + btn_w, by0 + btn_h], radius=btn_h // 2, fill=acc_rgb)
     draw.text((bx0 + (btn_w - ctw) // 2, by0 + (btn_h - cth) // 2 - 4), cta_txt, fill=bg_rgb, font=cta_font)
 

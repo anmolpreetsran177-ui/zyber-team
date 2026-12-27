@@ -313,6 +313,8 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
             "placement_gate_passed": True,
             "contrast_gate_passed": True,
             "max_lines_gate_passed": True,
+            "duplicate_caption_gate_passed": True,
+            "duplicate_caption_events": [],
         }
 
     text = ass_path.read_text(encoding="utf-8", errors="replace")
@@ -384,6 +386,42 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
             seen_chunks.append(chunk_plain)
 
     dangling_chunks = [c for c in seen_chunks[:-1] if is_dangling_caption_chunk(c)]
+
+    # Duplicate-caption gate: (a) identical text on two lines of one event, (b) two caption events
+    # visible at the same time (overlapping time ranges) -> stacked duplicate captions on one frame.
+    def _plain(seg: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"\{[^}]*\}", "", seg)).strip().upper()
+
+    cap_events: list[tuple[float, float, list[str]]] = []
+    for line in text.splitlines():
+        if not line.startswith("Dialogue:"):
+            continue
+        parts = line.split(",", 9)
+        if len(parts) < 10 or parts[3].strip() not in ("Caption", "Default"):
+            continue
+        try:
+            st, en = _ass_to_seconds(parts[1]), _ass_to_seconds(parts[2])
+        except ValueError:
+            continue
+        cap_events.append((st, en, [_plain(seg) for seg in parts[9].split("\\N")]))
+    duplicate_caption_events: list[str] = []
+    for st, en, lines_ in cap_events:
+        nonempty = [x for x in lines_ if x]
+        if len(nonempty) != len(set(nonempty)):
+            duplicate_caption_events.append(f"same line twice in one caption at {st:.2f}s: '{' / '.join(nonempty)}'")
+    ordered = sorted(cap_events, key=lambda e: (e[0], e[1]))
+    for i in range(len(ordered)):
+        for j in range(i + 1, len(ordered)):
+            if ordered[j][0] >= ordered[i][1] - 0.005:
+                break
+            if min(ordered[i][1], ordered[j][1]) - max(ordered[i][0], ordered[j][0]) > 0.005:
+                a_txt = " ".join(x for x in ordered[i][2] if x)
+                b_txt = " ".join(x for x in ordered[j][2] if x)
+                duplicate_caption_events.append(
+                    f"overlapping captions at {ordered[j][0]:.2f}s: '{a_txt}' + '{b_txt}'"
+                )
+    duplicate_caption_events = list(dict.fromkeys(duplicate_caption_events))
+
     issues: list[str] = []
     score = 100
 
@@ -455,6 +493,14 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
         issues.append(f"caption line too long ({max_line_chars} chars > {max_allowed_line})")
         score -= min(20, (max_line_chars - max_allowed_line) * 4)
 
+    duplicate_caption_gate_passed = not duplicate_caption_events
+    if duplicate_caption_events:
+        issues.append(
+            f"duplicated/overlapping caption lines on the same frame ({len(duplicate_caption_events)}): "
+            + "; ".join(duplicate_caption_events[:3])
+        )
+        score -= min(40, 20 + 5 * len(duplicate_caption_events))
+
     if dangling_chunks:
         sample = ", ".join(f"'{c}'" for c in dangling_chunks[:3])
         issues.append(f"broken caption chunk grammar ({len(dangling_chunks)} dangling): {sample}")
@@ -467,6 +513,7 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
         and placement_gate_passed
         and contrast_gate_passed
         and max_lines_gate_passed
+        and duplicate_caption_gate_passed
         and len(dangling_chunks) == 0
     )
     return {
@@ -486,6 +533,8 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
         "placement_gate_passed": placement_gate_passed,
         "contrast_gate_passed": contrast_gate_passed,
         "max_lines_gate_passed": max_lines_gate_passed,
+        "duplicate_caption_gate_passed": duplicate_caption_gate_passed,
+        "duplicate_caption_events": duplicate_caption_events,
         "chunk_count": len(seen_chunks),
     }
 
@@ -532,6 +581,37 @@ def _compute_safe_font_size(
         return base_font_size
     shrunk = int(base_font_size * (safe_width_px / max(1.0, estimated_px)))
     return max(min_font_size, min(base_font_size, shrunk))
+
+
+def _ass_to_seconds(ts: str) -> float:
+    h, m, s = ts.strip().split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
+
+
+def _prevent_caption_event_overlaps(events: list[str]) -> list[str]:
+    """Clamp each Caption event so it ends no later than the next Caption event starts (no stacked duplicates)."""
+    parsed: list[list[str] | None] = []
+    for ev in events:
+        if ev.startswith("Dialogue:") and ev.split(",", 9)[3].strip() in ("Caption", "Default"):
+            parsed.append(ev.split(",", 9))
+        else:
+            parsed.append(None)
+    idx = [i for i, p in enumerate(parsed) if p is not None]
+    out = list(events)
+    for a, b in zip(idx, idx[1:]):
+        pa, pb = parsed[a], parsed[b]
+        assert pa is not None and pb is not None
+        if _ass_to_seconds(pa[2]) > _ass_to_seconds(pb[1]) + 0.001:
+            pa[2] = pb[1]
+            out[a] = ",".join(pa)
+    # Drop zero-length events created by clamping
+    cleaned: list[str] = []
+    for i, ev in enumerate(out):
+        p = parsed[i]
+        if p is not None and _ass_to_seconds(ev.split(",", 9)[2]) <= _ass_to_seconds(p[1]) + 0.001:
+            continue
+        cleaned.append(ev)
+    return cleaned
 
 
 def build_ass_subtitles(
@@ -668,9 +748,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if style == "karaoke":
             for active_idx, active_w in enumerate(chunk):
                 seg_start = active_w.start
-                seg_end = max(seg_start + 0.04, chunk[active_idx + 1].start - 0.01) if active_idx + 1 < len(chunk) else active_w.end
-                if seg_end <= seg_start + 0.02:
-                    seg_end = seg_start + 0.08
+                # End exactly where the next word starts: a minimum-duration floor here made very short
+                # words overlap the next karaoke event, drawing the same caption twice, stacked.
+                seg_end = chunk[active_idx + 1].start if active_idx + 1 < len(chunk) else active_w.end
+                if seg_end <= seg_start:
+                    seg_end = seg_start + 0.02
                 rendered_lines: list[str] = []
                 for grp in line_groups:
                     parts: list[str] = []
@@ -693,6 +775,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             events.append(
                 f"Dialogue: 0,{_ass_time(seg_start)},{_ass_time(seg_end)},Caption,,0,0,0,,{line_text}"
             )
+
+    events = _prevent_caption_event_overlaps(events)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")

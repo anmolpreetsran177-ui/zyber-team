@@ -108,6 +108,67 @@ def _transcribe_for_subtitle_qc(video_path: Path) -> str | None:
         return None
 
 
+SHOT_DOMAIN_TERMS: dict[str, tuple[str, ...]] = {
+    "grinder": ("grinder", "grinding", "ground coffee", "burr", "coffee mill"),
+    "stovetop": ("moka", "stovetop", "stove top", "percolator"),
+    "cup": ("cup of", "a cup", "latte", "cappuccino", "mug", "coffee cup"),
+    "farm": ("farm", "branch", "cherr", "plantation", "tree"),
+    "roaster": ("roast", "roastery", "roasting"),
+    "espresso_machine": ("espresso", "portafilter"),
+    "sorter": ("sorter", "sorting"),
+}
+NARRATION_DOMAIN_TERMS: dict[str, tuple[str, ...]] = {
+    "stovetop": ("stovetop", "stove top", "moka"),
+    "grinder": ("grinder", "grinding", "ground beans", "freshly ground"),
+    "farm": ("farm", "harvest", "branch", "cherr"),
+    "cup": ("latte", "cappuccino"),
+    "roaster": ("roast", "roasting", "roastery"),
+}
+# Narration domain -> shot domains that contradict it
+DOMAIN_CONFLICTS: dict[str, tuple[str, ...]] = {
+    "stovetop": ("grinder", "farm", "sorter", "roaster"),
+    "grinder": ("stovetop", "farm", "cup"),
+    "farm": ("cup", "grinder", "espresso_machine", "stovetop"),
+    "cup": ("farm", "sorter"),
+    "roaster": ("farm",),
+}
+
+
+def detect_narration_shot_conflicts(scenes: list[Any]) -> list[dict[str, Any]]:
+    """Flag scenes whose narration names a process/place that contradicts what the shot metadata shows."""
+    out: list[dict[str, Any]] = []
+    for s in scenes or []:
+        va = getattr(s, "visual_audit", None) or {}
+        src = str(va.get("source", ""))
+        if src in ("brand_graphics", "archival_editorial", "procedural", "procedural_fallback"):
+            continue
+        shot_text = " ".join(
+            str(va.get(k, "") or "") for k in ("title", "depicted", "source_notes", "source_file")
+        ).lower()
+        if not shot_text.strip():
+            continue
+        narr = str(getattr(s, "narration", "") or "").lower()
+        shot_domains = {d for d, terms in SHOT_DOMAIN_TERMS.items() if any(x in shot_text for x in terms)}
+        if not shot_domains:
+            continue
+        for nd, terms in NARRATION_DOMAIN_TERMS.items():
+            hit = next((x for x in terms if x in narr), None)
+            if not hit or nd in shot_domains:
+                continue
+            bad = [sd for sd in DOMAIN_CONFLICTS.get(nd, ()) if sd in shot_domains]
+            if bad:
+                out.append(
+                    {
+                        "scene": getattr(s, "index", 0),
+                        "narration_term": hit,
+                        "shot_term": bad[0],
+                        "shot": str(va.get("source_file") or va.get("title") or "")[:60],
+                    }
+                )
+                break
+    return out
+
+
 def _run_creative_qc(
     *,
     video_path: Path,
@@ -428,6 +489,20 @@ def _run_creative_qc(
         if blurry_footage_scenes:
             issues.append(f"blurry client footage shot(s) < 110.0 sharpness: {', '.join(blurry_footage_scenes)}")
             score -= min(30, len(blurry_footage_scenes) * 15)
+            hard_fail = True
+
+        # 5b3. Narration-vs-shot domain conflict gate (e.g. "stovetop" over a grinder, "farm harvest" over a cup)
+        domain_conflicts = detect_narration_shot_conflicts(scenes)
+        metrics["narration_shot_conflicts"] = domain_conflicts
+        if domain_conflicts:
+            for c in domain_conflicts:
+                issues.append(
+                    f"scene narration/shot domain conflict S{c['scene']}: narration says '{c['narration_term']}' "
+                    f"but shot shows '{c['shot_term']}' ({c['shot']})"
+                )
+            visual_relevance_score = max(0, visual_relevance_score - 18 * len(domain_conflicts))
+            metrics["visual_relevance_score"] = visual_relevance_score
+            score -= min(40, 18 * len(domain_conflicts))
             hard_fail = True
 
         # 5c. Client-footage real-footage share gate (>=70% real footage, graphics <=30% screen time)
@@ -848,3 +923,42 @@ def audit_existing_manifest(
         transition_check_passed=bool(c_metrics.get("transition_check_passed", True)),
         audio_sync_score=100,
     )
+
+
+def audit_graphic_text_sizes(
+    entries: list[dict[str, Any]],
+    *,
+    frame_height: int = 1920,
+    min_title_pct: float = 4.0,
+    min_label_pct: float = 2.5,
+) -> dict[str, Any]:
+    """Readability gate for code-made graphics (charts/cards).
+
+    entries: [{"graphic": name, "role": "title"|"label", "size_px": int, "text": str}, ...]
+    Titles must be >= min_title_pct of frame height, labels >= min_label_pct. Mandatory: any
+    undersized text fails the gate.
+    """
+    too_small: list[str] = []
+    min_title = None
+    min_label = None
+    for e in entries:
+        size = float(e.get("size_px", 0))
+        pct = 100.0 * size / float(frame_height)
+        role = str(e.get("role", "label"))
+        if role == "title":
+            min_title = pct if min_title is None else min(min_title, pct)
+            limit = min_title_pct
+        else:
+            min_label = pct if min_label is None else min(min_label, pct)
+            limit = min_label_pct
+        if pct + 1e-6 < limit:
+            too_small.append(
+                f"{e.get('graphic', '?')}: {role} '{str(e.get('text', ''))[:30]}' {size:.0f}px = {pct:.2f}% (< {limit}%)"
+            )
+    return {
+        "graphic_text_gate_passed": not too_small and bool(entries),
+        "graphic_text_entries": len(entries),
+        "graphic_min_title_pct": round(min_title, 2) if min_title is not None else None,
+        "graphic_min_label_pct": round(min_label, 2) if min_label is not None else None,
+        "graphic_text_too_small": too_small,
+    }

@@ -248,6 +248,10 @@ def render_script_to_video(
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     plan = generate_script_plan(llm, topic_or_script, duration=cfg.duration)
+    genre_mood = getattr(cfg, "music_mood", None)
+    if genre_mood:
+        plan.mood = str(genre_mood)
+    genre_card_ratio = getattr(cfg, "max_card_ratio", None)
     log.info("Script plan '%s' (%s, %d scenes)", plan.title, plan.mood, len(plan.scenes))
 
     # 1. Voiceover synthesis (per scene -> exact durations)
@@ -288,6 +292,7 @@ def render_script_to_video(
             height=cfg.height,
             topic=f"{plan.title} | {topic_or_script[:140]}" if plan.title and topic_or_script and plan.title.lower() not in topic_or_script.lower() else (topic_or_script[:140] or plan.title),
             wiki_topic=plan.wiki_topic,
+            max_card_ratio=genre_card_ratio,
         )
         # Use crisp hard cuts on brand motion-graphics promos to eliminate ghosted double headlines
         has_brand_cards = is_brand_promo or any((s.visual_audit or {}).get("source") == "brand_graphics" for s in plan.scenes)

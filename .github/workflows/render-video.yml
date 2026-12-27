@@ -12,7 +12,7 @@ on:
         required: false
         default: "0"
       kind:
-        description: Pipeline kind (makevideo or clipvideo)
+        description: Pipeline kind (makevideo or clipvideo) or a genre preset (historical_doc, crime_mystery, educational, business_finance, product_promo, podcast_clip)
         required: false
         default: "makevideo"
       payload:
@@ -21,7 +21,7 @@ on:
       duration:
         description: Target duration in seconds (15-90)
         required: false
-        default: "40"
+        default: ""
       voice:
         description: Piper voice model
         required: false
@@ -29,15 +29,19 @@ on:
       caption_style:
         description: Caption style (karaoke, bold, minimal)
         required: false
-        default: "karaoke"
+        default: ""
       visual_source:
         description: Visual source (auto, openverse, wikimedia, pollinations, procedural)
         required: false
-        default: "auto"
+        default: ""
       aspect_ratio:
         description: Output aspect ratio (9:16, 16:9, 1:1)
         required: false
         default: "9:16"
+      genre:
+        description: Optional genre preset (historical_doc, crime_mystery, educational, business_finance, product_promo, podcast_clip)
+        required: false
+        default: ""
       send_telegram:
         description: Deliver finished MP4 to Telegram (true or false)
         required: false
@@ -100,11 +104,12 @@ jobs:
           JOB_ID: ${{ inputs.job_id || '0' }}
           KIND: ${{ inputs.kind || 'makevideo' }}
           PAYLOAD: ${{ inputs.payload }}
-          DURATION: ${{ inputs.duration || '40' }}
+          DURATION: ${{ inputs.duration || '' }}
           VOICE: ${{ inputs.voice || 'en_US-ryan-medium' }}
-          CAPTION_STYLE: ${{ inputs.caption_style || 'karaoke' }}
-          VISUAL_SOURCE: ${{ inputs.visual_source || 'auto' }}
+          CAPTION_STYLE: ${{ inputs.caption_style || '' }}
+          VISUAL_SOURCE: ${{ inputs.visual_source || '' }}
           ASPECT_RATIO: ${{ inputs.aspect_ratio || '9:16' }}
+          GENRE: ${{ inputs.genre || '' }}
           SEND_TELEGRAM: ${{ inputs.send_telegram || 'true' }}
           CHAT_ID: ${{ inputs.chat_id || '0' }}
         run: |
@@ -116,7 +121,7 @@ jobs:
           if [ "$KIND" = "clipvideo" ]; then
             python -m aico video-clip "$PAYLOAD" --output-dir out_videos --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
           else
-            python -m aico video-make "$PAYLOAD" --duration "$DURATION" --voice "$VOICE" --caption-style "$CAPTION_STYLE" --visual-source "$VISUAL_SOURCE" --aspect-ratio "$ASPECT_RATIO" --output "out_videos/zyber-short-${JOB_ID}.mp4" --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
+            python -m aico video-make "$PAYLOAD" --genre "$GENRE" --duration "$DURATION" --voice "$VOICE" --caption-style "$CAPTION_STYLE" --visual-source "$VISUAL_SOURCE" --aspect-ratio "$ASPECT_RATIO" --output "out_videos/zyber-short-${JOB_ID}.mp4" --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
           fi
       - name: Save persistent job state & usage cache
         if: always()

@@ -236,10 +236,13 @@ def dispatch_github_render(job: dict[str, Any], settings: VideoSettings) -> tupl
         "job_id": str(job["id"]),
         "kind": str(job["kind"]),
         "payload": str(job["payload"])[:900],
-        "duration": str(job.get("duration", settings.duration)),
+        "duration": "" if (job.get("genre") and not job.get("explicit_duration")) else str(job.get("duration", settings.duration)),
         "voice": settings.voice,
-        "caption_style": settings.caption_style,
-        "visual_source": settings.visual_source,
+        # When a genre preset drives the job, leave style/source/duration empty unless the user set them,
+        # so the workflow applies the preset values.
+        "caption_style": "" if (job.get("genre") and not job.get("explicit_style")) else settings.caption_style,
+        "visual_source": "" if (job.get("genre") and not job.get("explicit_style")) else settings.visual_source,
+        "genre": str(job.get("genre") or ""),
         "chat_id": str(job.get("chat_id") or ""),
     }
     def _post_dispatch() -> httpx.Response:

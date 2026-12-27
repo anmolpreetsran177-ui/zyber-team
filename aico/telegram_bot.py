@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+import re
 from pathlib import Path
 from typing import Any
 
@@ -225,6 +226,14 @@ class TelegramBot:
             return self._export_platform(arg)
         if cmd == "/usage":
             return self._usage()
+        if cmd == "/genres":
+            from aico.video.genres import describe_genres
+
+            return describe_genres()
+        if cmd == "/brand":
+            return self._brand(arg)
+        if cmd == "/calendar":
+            return self._calendar(arg)
         if cmd == "/goal":
             try:
                 cleaned = validate_goal(arg, self.company.settings.max_goal_chars)
@@ -243,9 +252,28 @@ class TelegramBot:
         if not arg.strip():
             return "Usage: /makevideo <topic or script> [45s]\nExample: /makevideo The unsolved mystery of D.B. Cooper 40s"
         cfg = load_video_settings(self.company.memory)
+        genre_key = ""
+        gm = re.match(r"\s*genre:([A-Za-z_/-]+)\s*(.*)$", arg, re.IGNORECASE | re.DOTALL)
+        if gm:
+            from aico.video.genres import apply_genre_preset, resolve_genre
+
+            preset = resolve_genre(gm.group(1))
+            if preset is None:
+                from aico.video.genres import describe_genres
+
+                return f"Unknown genre '{gm.group(1)}'.\n" + describe_genres()
+            genre_key = preset.key
+            arg = gm.group(2)
+            cfg, _ = apply_genre_preset(cfg, genre_key)
+        explicit_duration = bool(re.search(r"(?:\s+)\d{2}s?$", arg.strip(), re.IGNORECASE))
         topic, dur = parse_makevideo_args(arg, default_duration=cfg.duration)
+        if not topic.strip():
+            return "Usage: /makevideo [genre:<preset>] <topic or script> [45s]"
         cfg.duration = dur
         job = enqueue_video_job(self.company.memory, kind="makevideo", payload=topic, duration=dur, chat_id=chat_id)
+        if genre_key:
+            job["genre"] = genre_key
+            job["explicit_duration"] = explicit_duration
 
         dispatched, info = dispatch_github_render(job, cfg)
         if dispatched:
@@ -1138,3 +1166,83 @@ def poll_once(company: Company | None = None) -> int:
     bot = TelegramBot(company)
     offset = int(company.memory.kv_get("telegram:offset") or "0")
     return bot.poll_once(offset, timeout=0)
+
+
+def _brand_cmd(self: Any, arg: str) -> str:
+    """/brand <client_id> [key=value ...] — show or update a client's branding profile."""
+    from aico.agency.clients import get_brand_profile, set_brand_profile
+
+    parts = arg.split()
+    if not parts or not parts[0].isdigit():
+        return (
+            "Usage: /brand <client_id> [primary=#hex] [accent=#hex] [bg=#hex] [text=#hex] "
+            "[font=Name] [tagline=...] [cta=...]\nExample: /brand 1 accent=#D9822B cta=Order_Fresh_Today"
+        )
+    cid = int(parts[0])
+    current = get_brand_profile(self.company.memory, cid) or {}
+    updates: dict[str, str] = {}
+    keymap = {
+        "primary": "primary_color", "accent": "accent_color", "bg": "bg_color", "text": "text_color",
+        "font": "font_family", "tagline": "tagline", "cta": "cta_text", "logo": "logo_path",
+    }
+    for tok in parts[1:]:
+        if "=" not in tok:
+            return f"Bad option '{tok}'. Use key=value."
+        k, v = tok.split("=", 1)
+        if k.lower() not in keymap:
+            return f"Unknown brand field '{k}'. Fields: {', '.join(keymap)}"
+        updates[keymap[k.lower()]] = v.replace("_", " ")
+    if updates:
+        merged = {k: current.get(k) for k in keymap.values() if current.get(k) is not None}
+        merged.update(updates)
+        try:
+            current = set_brand_profile(self.company.memory, cid, **merged)
+        except Exception as exc:  # FK failure etc.
+            return f"Could not save brand profile for client #{cid}: {exc}"
+    if not current:
+        return f"Client #{cid} has no brand profile yet. Set one with /brand {cid} accent=#D9822B"
+    return (
+        f"Brand profile for client #{cid}:\n"
+        f"primary {current['primary_color']} · accent {current['accent_color']} · bg {current['bg_color']} · text {current['text_color']}\n"
+        f"font {current['font_family']} · tagline: {current['tagline'] or '-'} · CTA: {current['cta_text']}\n"
+        f"logo: {current['logo_path'] or '-'}"
+    )
+
+
+def _calendar_cmd(self: Any, arg: str) -> str:
+    """/calendar [project_id] | add ... | status ... — content calendar (planning only; delivery stays approval-gated)."""
+    from aico.agency.calendar import (
+        CALENDAR_STATUSES,
+        add_calendar_entry,
+        format_calendar,
+        list_calendar,
+        set_calendar_status,
+    )
+
+    a = arg.strip()
+    mem = self.company.memory
+    try:
+        if a.lower().startswith("add "):
+            body = a[4:]
+            platform = ""
+            if "|" in body:
+                body, platform = [x.strip() for x in body.split("|", 1)]
+            bits = body.split(maxsplit=2)
+            if len(bits) < 3 or not bits[0].isdigit():
+                return "Usage: /calendar add <project_id> <YYYY-MM-DD> <title> [| platform]"
+            e = add_calendar_entry(mem, int(bits[0]), bits[1], bits[2], platform=platform)
+            return f"Calendar entry #{e['id']} added: {e['scheduled_date']} · P{e['project_id']} · {e['title']} · [planned]"
+        if a.lower().startswith("status "):
+            bits = a.split()
+            if len(bits) != 3 or not bits[1].isdigit():
+                return "Usage: /calendar status <entry_id> <" + "|".join(CALENDAR_STATUSES) + ">"
+            e = set_calendar_status(mem, int(bits[1]), bits[2])
+            return f"Calendar entry #{e['id']} is now [{e['status']}]."
+        pid = int(a) if a.isdigit() else None
+        return format_calendar(list_calendar(mem, project_id=pid))
+    except (ValueError, PermissionError) as exc:
+        return str(exc)
+
+
+TelegramBot._brand = _brand_cmd  # type: ignore[attr-defined]
+TelegramBot._calendar = _calendar_cmd  # type: ignore[attr-defined]

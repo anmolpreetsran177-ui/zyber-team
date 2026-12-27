@@ -1237,6 +1237,7 @@ def acquire_scene_visuals(
     topic: str = "",
     wiki_topic: str = "",
     verify_vision: bool = True,
+    max_card_ratio: float | None = None,
 ) -> list[str]:
     """Fetch or generate visuals for each scene with hard semantic, era, pHash, source-key, and commercial license gates."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1439,7 +1440,8 @@ def acquire_scene_visuals(
     used_brand_headlines: set[str] = set()
     used_brand_illus_counts: dict[str, int] = {}
     used_brand_pills: set[str] = set()
-    max_editorial_cards = max(2, int(len(scenes) * 0.25))
+    _card_ratio = 0.25 if max_card_ratio is None else max(0.0, min(1.0, float(max_card_ratio)))
+    max_editorial_cards = max(2, int(len(scenes) * _card_ratio)) if _card_ratio < 1.0 else len(scenes)
 
     with httpx.Client(timeout=18.0, follow_redirects=True) as client:
         for idx, scene in enumerate(scenes):

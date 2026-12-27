@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -65,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     vmake.add_argument("--job-id", type=int, default=0)
     vmake.add_argument("--send-telegram", action="store_true")
     vmake.add_argument("--chat-id", type=int, default=0)
+    vmake.add_argument("--genre", default="", help="Genre preset: historical_doc, crime_mystery, educational, business_finance, product_promo, podcast_clip")
 
     vclip = sub.add_parser("video-clip", help="Pipeline B: Long-Video-to-Shorts vertical clipper")
     vclip.add_argument("source", help="Local video path, direct URL, or telegram_file:<file_id>")
@@ -163,18 +165,37 @@ def main(argv: list[str] | None = None) -> int:
 
             company = Company(settings)
             cfg = load_video_settings(company.memory)
-            if args.duration:
-                cfg.duration = max(15, min(90, args.duration))
+            env_duration = os.environ.get("DURATION", "").strip()
+            if not args.duration and env_duration.isdigit():
+                args.duration = int(env_duration)
             if args.voice:
                 cfg.voice = args.voice
-            if args.caption_style:
-                cfg.caption_style = args.caption_style
-            if args.visual_source:
-                cfg.visual_source = args.visual_source
             if getattr(args, "aspect_ratio", ""):
                 from aico.video.models import ASPECT_PRESETS
                 cfg.aspect_ratio = args.aspect_ratio
                 cfg.width, cfg.height = ASPECT_PRESETS[args.aspect_ratio]
+            genre_arg = getattr(args, "genre", "") or os.environ.get("GENRE", "")
+            if not genre_arg and os.environ.get("KIND", "") not in ("", "makevideo", "clipvideo"):
+                genre_arg = os.environ.get("KIND", "")
+            if genre_arg:
+                from aico.video.genres import apply_genre_preset, resolve_genre
+
+                if resolve_genre(genre_arg) is None:
+                    print(f"Unknown genre '{genre_arg}'")
+                    return 2
+                cfg, _preset = apply_genre_preset(
+                    cfg,
+                    genre_arg,
+                    keep_caption_style=bool(args.caption_style),
+                    keep_visual_source=bool(args.visual_source),
+                    keep_duration=bool(args.duration),
+                )
+            if args.duration:
+                cfg.duration = max(15, min(90, args.duration))
+            if args.caption_style:
+                cfg.caption_style = args.caption_style
+            if args.visual_source:
+                cfg.visual_source = args.visual_source
             topic = " ".join(args.topic).strip()
             job_id = args.job_id
             if not job_id:

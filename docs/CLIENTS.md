@@ -55,3 +55,9 @@ Implemented in `aico/video/footage.py`, `aico/agency/clients.py`, and `aico/tele
   - `/request_revision <project_id> <notes>` — log revision notes in `revisions` and move to `revisions`
   - `/approve_final <project_id> <approval_id> [mp4_path]` — enforces approval via `aico/approvals.py` (`ApprovalRequiredError` if unapproved), delivers final MP4 (compresses >50 MB to fit Telegram or sends a free GitHub Actions/Release link fallback), and records in `delivery_history`
   - `/delivery_history [project_id]` — list approved deliveries
+
+## Branding profiles and content calendar (Phase 5)
+- `/brand <client_id>` shows the stored profile; `/brand <client_id> accent=#D9822B cta=Order_Fresh_Today` updates fields (primary, accent, bg, text, font, tagline, cta, logo). Use underscores for spaces.
+- `/calendar [project_id]` lists schedule entries. `/calendar add <project_id> <YYYY-MM-DD> <title> [| platform]` adds a planned entry. `/calendar status <entry_id> <planned|in_production|in_review|approved|scheduled|delivered|cancelled>` updates status.
+- `delivered` is refused unless the project already has a delivery recorded through the approval gate (`/approve_final`). The calendar never delivers or publishes anything.
+- `/genres` lists the six genre presets; `/makevideo genre:<preset> <topic>` renders with that preset.

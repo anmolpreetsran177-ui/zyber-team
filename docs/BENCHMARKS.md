@@ -26,3 +26,13 @@
 | **Demo 4: RoastCraft Product Promo** | `_p3` (100 — before caption/sharpness gates) | Tiny ~3.3% captions (64px on 1920p), blurry moka-pot shot on Scene 4 (`sharp=46–82`), `xfade` drift caused `"freshly ground beans"` / `"pull a velvety"` to play over wrong shots, 1:1 CTA caption overlap. | **Current: 100/100** (under strict new gates) | Phone-readable 6–7% lower-third dark-box captions across 9:16/1:1/16:9, sharpness gate (`>=110.0`) rejected all 4 blurry moka-pot clips & replaced S4 with crisp 4K CC0 burr grinder, exact xfade A/V sync, zero CTA overlap. |
 | **Demo 3: Podcast Clip** | `_v3` (pre-NASA source) | Earlier source video had captions already burned in (double-caption stacking). | **Current: 100/100** | Clean uncaptioned NASA public-domain interview with single crisp karaoke caption layer. |
 | **Demo 5 & Demo 6** | *Not previously built* | Missing from benchmark suite. | **100/100** (Crime) & **98/100** (Finance) | Added verified 1962 Alcatraz Escape crime documentary (9 FBI/Wikimedia archival photos) and Compound Interest explainer (8 code-generated Pillow charts, 0 AI images). |
+
+## 3. Phase 5 re-inspection (after owner review found QC misses)
+
+| Video | Previous (`*_p4`) flaw found by manual review | Current result (manual frame inspection) | QC now |
+|---|---|---|---|
+| Demo 4 RoastCraft, all 3 aspects | S7 caption "ADD A TOUCH" drawn twice, stacked; S4 "PRECISION STOVETOP" over burr grinder; S8 "FROM FARM HARVEST" over latte cup; CTA button covered by captions | S7 single caption across sampled frames; S4 says "FRESHLY GROUND BEANS" over the grinder; S8 says "SETTLE IN WITH YOUR MORNING MUG" over the latte; CTA button clear of captions in 9:16, 1:1, 16:9 | 100/100, duplicate-caption gate pass, 0 narration/shot conflicts |
+| Demo 5 Alcatraz | Archival stills small inside blurred frame | Stills fill full width; 7 of 9 fill ~66% of frame height, corridor 97%, cellblock 85%; lower third left for captions | 100/100 |
+| Demo 6 Finance | Chart titles/labels too small for phones | Titles 80px (4.17% of height), smallest label 48px (2.5%) | 98/100, graphic-text gate pass (min title 4.17%, min label 2.5%) |
+
+Remaining visual notes: Demo 5 landscape stills (island, Angel Island) still leave a dark band under the photo because the photo is anchored above the captions; Demo 6 chart 8 step descriptions are grey and at the 2.5% minimum, so they are the least prominent text; Demo 4 uses openly licensed stand-in footage, not real client footage.
