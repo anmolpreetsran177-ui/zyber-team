@@ -19,14 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from aico.logutil import get_logger
-from aico.video.audio import generate_ambient_bed
-from aico.video.captions import align_words_whisper, build_ass_subtitles
 from aico.video.models import QCReport, RenderResult, Scene, ScriptPlan, VideoSettings
-from aico.video.qc import run_qc
-from aico.video.render import _concat_with_xfade, _mix_audio_and_burn_captions
-from aico.video.semantic import write_credits_manifest
 from aico.video.similarity import compare_fingerprints, compute_image_fingerprint
-from aico.video.tts import synthesize_scenes
 
 log = get_logger("aico.video.footage")
 
@@ -1105,6 +1099,12 @@ def render_product_footage_video(
     work_dir: Path | None = None,
 ) -> RenderResult:
     """Render a commercial product promo prioritizing real client footage (>=70% screen time, <=30% graphics)."""
+    from aico.video.audio import generate_ambient_bed
+    from aico.video.captions import align_words_whisper, build_ass_subtitles
+    from aico.video.qc import run_qc
+    from aico.video.render import _concat_with_xfade, _mix_audio_and_burn_captions
+    from aico.video.semantic import write_credits_manifest
+    from aico.video.tts import synthesize_scenes
     cfg = settings or VideoSettings(aspect_ratio="9:16")
     output_mp4 = Path(output_mp4)
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
