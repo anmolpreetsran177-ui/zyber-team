@@ -304,6 +304,9 @@ def _extract_scene_headline(
         candidates.append(("DITCH THE CRASH", "SMOOTH ALL-DAY ENERGY"))
         candidates.append(("ZERO HARSH CRASH", "CLEAN SUSTAINED FOCUS"))
         candidates.append(("ZERO BITTERNESS", "PURE SMOOTH ENERGY"))
+    if any(w in low for w in ("punch", "bold", "rich", "velvet", "kick", "power", "strong")):
+        candidates.append(("BOLD SMOOTH PUNCH", "CRAFTED COLD BREW"))
+        candidates.append(("RICH VELVET FLAVOR", "SMALL-BATCH CRAFT"))
     if "sip" in low or "smooth" in low or "crisp" in low or "taste" in low or "mahogany" in low:
         candidates.append(("SILKY SMOOTH TASTE", "ZERO BITTERNESS"))
         candidates.append(("BOLD CAFE FLAVOR", "CRAFTED COLD BREW"))
@@ -389,26 +392,50 @@ def _draw_background(w: int, h: int, profile: BrandProfile, layout_mode: int, sc
         bot_scrim = np.clip((y - 0.65) / 0.35, 0.0, 1.0) * 0.52
         bg *= (1.0 - bot_scrim)[:, :, None]
     elif layout_mode == 1:
-        # Layout 1: Warm Cream Editorial Ad Card (high-contrast luxury print look + dark caption footer)
+        # Layout 1: Warm Cream Editorial Ad Card — alternates full-bleed cream vs framed dark-header cream across cycles
+        cycle_idx = (scene_index - 1) // 4
         cream_top = np.array([245, 236, 224], dtype=np.float32)
         cream_mid = np.array([214, 190, 160], dtype=np.float32)
         mix = np.clip(0.55 * y + 0.45 * x_dir, 0.0, 1.0)
         for ch in range(3):
             bg[:, :, ch] = cream_top[ch] * (1.0 - mix) + cream_mid[ch] * mix
+        if cycle_idx >= 1:
+            # Distinct architectural cream card: warm caramel left pillar + stepped dark footer (prevents dHash collision with S2)
+            pillar_mask = (x < 0.14 if cycle_idx % 2 == 1 else x > 0.86).astype(np.float32)
+            caramel_p = np.array([162, 92, 38], dtype=np.float32)
+            for ch in range(3):
+                bg[:, :, ch] = bg[:, :, ch] * (1.0 - pillar_mask) + caramel_p[ch] * pillar_mask
         # Rich dark espresso footer band in bottom 28% so white/gold karaoke captions always pop!
-        footer_blend = np.clip((y - 0.69) / 0.06, 0.0, 1.0)
+        foot_start = 0.65 if cycle_idx >= 1 else 0.69
+        footer_blend = np.clip((y - foot_start) / 0.06, 0.0, 1.0)
         for ch in range(3):
             bg[:, :, ch] = bg[:, :, ch] * (1.0 - footer_blend) + profile.bg_dark[ch] * footer_blend
     elif layout_mode == 2:
-        # Layout 2: Split-Tone Caramel Header + Deep Espresso Body
-        split_y = 0.37 if flip else 0.33
-        header_mask = (y < split_y).astype(np.float32)
+        # Layout 2: Split-Tone Caramel Header — varies geometry by cycle so 10-12 scene promos never collide perceptually
+        cycle_idx = (scene_index - 1) // 4
         caramel_a = np.array([156, 88, 36], dtype=np.float32)
         caramel_b = np.array([98, 52, 20], dtype=np.float32)
-        for ch in range(3):
-            top_c = caramel_a[ch] * (1.0 - x_dir) + caramel_b[ch] * x_dir
-            bot_c = profile.bg_dark[ch] * (0.65 + 0.35 * x_dir) + profile.bg_mid[ch] * (0.35 * (1.0 - x_dir))
-            bg[:, :, ch] = top_c * header_mask + bot_c * (1.0 - header_mask)
+        if cycle_idx == 0:
+            split_y = 0.33
+            header_mask = (y < split_y).astype(np.float32)
+            for ch in range(3):
+                top_c = caramel_a[ch] * (1.0 - x_dir) + caramel_b[ch] * x_dir
+                bot_c = profile.bg_dark[ch] * (0.65 + 0.35 * x_dir) + profile.bg_mid[ch] * (0.35 * (1.0 - x_dir))
+                bg[:, :, ch] = top_c * header_mask + bot_c * (1.0 - header_mask)
+        elif cycle_idx == 1:
+            # Diagonal split-tone caramel header (clearly distinct dHash from flat horizontal split)
+            header_mask = (y < (0.30 + 0.14 * x)).astype(np.float32)
+            for ch in range(3):
+                top_c = caramel_a[ch] * x + caramel_b[ch] * (1.0 - x)
+                bot_c = profile.bg_dark[ch] * 0.72 + profile.bg_mid[ch] * 0.28
+                bg[:, :, ch] = top_c * header_mask + bot_c * (1.0 - header_mask)
+        else:
+            # Deep espresso top + warm caramel mid-ribbon + espresso footer (distinct from cycle 0 & 1)
+            ribbon_mask = ((y >= 0.36) & (y <= 0.67)).astype(np.float32)
+            for ch in range(3):
+                mid_c = (caramel_b[ch] * 0.78) * (1.0 - x) + (caramel_a[ch] * 0.68) * x
+                base_c = profile.bg_dark[ch] * (1.0 - 0.3 * y) + profile.bg_mid[ch] * (0.3 * y)
+                bg[:, :, ch] = mid_c * ribbon_mask + base_c * (1.0 - ribbon_mask)
     else:
         # Layout 3: Asymmetric Mocha Diagonal Accent (flips left/right)
         mix = np.clip(0.55 * x_dir + 0.45 * (1.0 - y), 0.0, 1.0)

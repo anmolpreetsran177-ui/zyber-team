@@ -138,13 +138,24 @@ def select_best_moments(
         seg_words = [w for w in words if w.start >= cur and w.end <= end]
         text = " ".join(w.word for w in seg_words)
         h_score, reason = _heuristic_score_segment(text, end - cur)
+        # Build a clean content-derived fallback title in case LLM re-ranking is unavailable
+        _c_stop = {"the", "and", "for", "with", "that", "this", "from", "they", "have", "just", "then", "into", "when", "what", "your", "about", "there", "their", "really", "actually", "going", "gonna", "would", "could", "should", "because", "around", "through"}
+        _kw = [re.sub(r"[^A-Za-z0-9'-]", "", w) for w in text.split()]
+        _kw = [w for w in _kw if len(w) >= 4 and w.lower() not in _c_stop]
+        _dedup_kw: list[str] = []
+        for _w in _kw:
+            if _w.lower() not in {k.lower() for k in _dedup_kw}:
+                _dedup_kw.append(_w)
+            if len(_dedup_kw) >= 3:
+                break
+        _fallback_title = (" ".join(_dedup_kw).title()[:32]) if len(_dedup_kw) >= 2 else f"Key Moment {idx}"
         candidates.append(
             ClipCandidate(
                 start=round(cur, 2),
                 end=round(end, 2),
                 score=h_score,
                 reason=reason,
-                title=f"Highlight {idx}",
+                title=_fallback_title,
             )
         )
         cur += step
