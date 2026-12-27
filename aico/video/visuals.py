@@ -2003,6 +2003,7 @@ def acquire_scene_visuals(
         import json as _json
         from aico.video import finance_graphics as _fg
         from aico.video import brand_graphics as _bg
+        _bp_end = locals().get("brand_profile")
         layout = {
             "finance_texts": list(getattr(_fg, "FINANCE_LAYOUT_LOG", [])),
             "finance_boxes": list(getattr(_fg, "FINANCE_BOX_LOG", [])),
@@ -2011,8 +2012,9 @@ def acquire_scene_visuals(
             "brand_boxes": list(getattr(_bg, "BRAND_BOX_LOG", [])),
             "ocr_selection_rejects": list(locals().get("ocr_reject_log", [])),
             "brand_allowed_text": " ".join(
-                str(getattr(locals().get("brand_profile"), k, "") or "") for k in ("brand_name", "short_mark", "tagline", "cta_text")
-            ) if locals().get("brand_profile") is not None else "",
+                [str(getattr(_bp_end, k, "") or "") for k in ("brand_name", "short_mark", "tagline", "cta_text")]
+                + [str((stored_brand or {}).get(k) or "") for k in ("brand_name", "tagline", "cta_text")]
+            ),
         }
         (out_dir / "layout_log.json").write_text(_json.dumps(layout, indent=1), encoding="utf-8")
     except Exception as exc:
