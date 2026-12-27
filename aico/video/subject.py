@@ -117,7 +117,9 @@ _NON_MAP_SCIENCE = ("plankton", "studien", "diatom", "specimen", "microscop")
 _AUTHOR_CUES = ("conan doyle", "novelist", "author portrait")
 
 
-def archival_subject_reject(story_text: str, candidate_text: str, entities: list[str]) -> str | None:
+def archival_subject_reject(
+    story_text: str, candidate_text: str, entities: list[str], scene_text: str = ""
+) -> str | None:
     """Strict subject/era relevance for historical & crime archival candidates.
 
     Returns a rejection reason, or None if the candidate is acceptable.
@@ -131,6 +133,30 @@ def archival_subject_reject(story_text: str, candidate_text: str, entities: list
     if conflict:
         return f"domain_conflict:{conflict}"
     maritime = any(c in story for c in ("ship", "brigantine", "schooner", "vessel", "sailor", "ocean", "sea"))
+    scene_low = (scene_text or "").lower()
+    prison = any(p in story for p in ("prison", "alcatraz", "escape", "cell"))
+    # Scene about beds / cells: needs a cell or prison interior, not a tower, exterior, cuffs or plan.
+    if prison and scene_low and any(w in scene_low for w in ("bed", "beds", "cell", "cells", "dummy head")):
+        interior = ("cell", "cells", "cellhouse", "cell house", "interior", "bunk", "bed", "prison cell", "dummy")
+        if not any(w in cand for w in interior):
+            return "scene_needs_cell_or_prison_interior"
+    # Maritime: a different named ship is not the subject ship.
+    if maritime:
+        ship_names = []
+        for e in entities:
+            if " " in e and not any(w in e.lower() for w in ("captain", "atlantic", "ocean")):
+                ship_names.append(e.lower())
+        m = re.search(r"(?:brigantine|schooner|ship|brig|barque|bark)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)", story_text or "")
+        if m:
+            ship_names.append(m.group(1).lower())
+        other = re.findall(r"\b(?:ship|brigantine|schooner|brig|barque|sv|ss|hms)\s+([a-z][a-z'\-]+)", cand)
+        generic = {"was", "is", "the", "a", "of", "in", "and", "wreck", "model", "anchor", "anchored", "at", "with", "ankert", "vor", "near", "on", "under", "sailing", "in", "from", "by", "off"}
+        for o in other:
+            if o in generic:
+                continue
+            if ship_names and not any(o in sn or sn in cand for sn in ship_names):
+                if not any(sn.split()[-1] in cand for sn in ship_names):
+                    return f"different_named_ship:{o}"
     import re as _re
     # Only title/category years describe the depicted subject; descriptions carry photo/acquisition dates.
     _title_cats = cand.split(" ||desc|| ")[0]

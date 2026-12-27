@@ -1141,6 +1141,7 @@ def _verify_candidate_semantically(
             story_text,
             f"{cand.title} {' '.join(cand.tags)} {cand.categories} ||desc|| {cand.description}",
             _sc(story_text),
+            scene_text=getattr(scene, "narration", "") or "",
         )
         if _reason:
             era_ok = False
@@ -1279,9 +1280,19 @@ def acquire_scene_visuals(
     max_card_ratio: float | None = None,
     stored_brand: dict | None = None,
     genre: str = "",
+    client_media: list | None = None,
 ) -> list[str]:
     """Fetch or generate visuals for each scene with hard semantic, era, pHash, source-key, and commercial license gates."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        from aico.video import finance_graphics as _fg0
+        from aico.video import brand_graphics as _bg0
+        for _lg in ("FINANCE_LAYOUT_LOG", "FINANCE_BOX_LOG", "FINANCE_ELEMENT_LOG"):
+            getattr(_fg0, _lg).clear()
+        for _lg in ("BRAND_LAYOUT_LOG", "BRAND_BOX_LOG"):
+            getattr(_bg0, _lg).clear()
+    except Exception:
+        pass
     credits: list[str] = []
     used_urls: set[str] = set()
     used_titles: set[str] = set()
@@ -1427,6 +1438,33 @@ def acquire_scene_visuals(
         if ser_key:
             used_series_keys.add(ser_key)
 
+    ocr_reject_log: list[str] = []
+
+    def _ocr_brand_reject(img: Image.Image, cand: _CandidatePhoto) -> str:
+        """Selection-time OCR: reject stock/archival photos showing third-party brand or label text."""
+        try:
+            from aico.video.pixel_qc import audit_brand_text
+        except Exception:
+            return ""
+        import tempfile
+        allowed = full_story_text
+        if brand_profile is not None:
+            allowed += " " + str(getattr(brand_profile, "brand_name", "")) + " " + str(getattr(brand_profile, "tagline", ""))
+        if stored_brand:
+            allowed += " " + str(stored_brand.get("brand_name") or "")
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tf:
+                img.convert("RGB").save(tf.name, quality=90)
+                res = audit_brand_text(Path(tf.name), allowed)
+        except Exception as exc:
+            log.debug("OCR brand gate skipped: %s", exc)
+            return ""
+        if res["passed"]:
+            return ""
+        words = ", ".join(f["word"] for f in res["flagged"])
+        ocr_reject_log.append(f"{cand.title}: {words}")
+        return words
+
     def _pick_from_pool(
         pool: list[_CandidatePhoto],
         scene: Scene,
@@ -1469,6 +1507,12 @@ def acquire_scene_visuals(
                 is_promo=promo_mode,
                 story_text=full_story_text,
             )
+            if ok and promo_mode:
+                ocr_bad = _ocr_brand_reject(downloaded, cand)
+                if ocr_bad:
+                    log.info("OCR brand gate rejected %s: %s", cand.title, ocr_bad)
+                    vision_rejected_keys.add(normalize_source_key(title=cand.title, url=cand.url))
+                    ok = False
             if ok:
                 _mark_used(cand)
                 return downloaded, f"Scene {scene.index}: {cand.credit}", audit
@@ -1513,6 +1557,12 @@ def acquire_scene_visuals(
                     is_promo=promo_mode,
                     story_text=full_story_text,
                 )
+                if ok and promo_mode:
+                    ocr_bad = _ocr_brand_reject(downloaded, cand)
+                    if ocr_bad:
+                        log.info("OCR brand gate rejected %s: %s", cand.title, ocr_bad)
+                        vision_rejected_keys.add(normalize_source_key(title=cand.title, url=cand.url))
+                        ok = False
                 if ok:
                     _mark_used(cand)
                     return downloaded, f"Scene {scene.index}: {cand.credit}", audit
@@ -1544,6 +1594,22 @@ def acquire_scene_visuals(
         # Alternate cleanly: odd middle scenes try real B-roll photos, even scenes use designed brand motion-graphics
         return idx % 2 == 0
 
+    client_stills: list[tuple[Image.Image, str, str]] = []
+    if client_media and genre == "product_promo":
+        try:
+            from aico.video.footage import ingest_project_media
+            shots, _rej = ingest_project_media(list(client_media), out_dir / "client_ingest")
+            for sh in shots:
+                try:
+                    cim = Image.open(sh.keyframe_path).convert("RGB")
+                except Exception:
+                    continue
+                client_stills.append((cim, sh.media_path.name, str(getattr(sh, "media_type", "video"))))
+            log.info("Client media for product_promo: %d usable stills/keyframes", len(client_stills))
+        except Exception as exc:
+            log.warning("client media ingest failed: %s", exc)
+    client_still_idx = 0
+
     prev_source_key = ""
     prev_brand_illus = ""
     used_brand_headlines: set[str] = set()
@@ -1568,7 +1634,24 @@ def acquire_scene_visuals(
                 if genre == "product_promo" and source != "brand":
                     # Product promos: licensed product-category photos first; designed card only for the closing CTA.
                     use_graphic = idx == len(scenes) - 1
-                if not use_graphic:
+                if not use_graphic and client_still_idx < len(client_stills):
+                    cim, cname, ctype = client_stills[client_still_idx]
+                    client_still_idx += 1
+                    img = cim
+                    final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)
+                    credit = f"Scene {scene.index}: Client-supplied {ctype} '{cname}' (client-supplied)"
+                    audit = {
+                        "source": f"client_footage_{ctype}",
+                        "source_title": cname,
+                        "source_key": f"client_{cname}_{client_still_idx}",
+                        "license": "client-supplied",
+                        "commercial_safe": True,
+                        "ownership": "client-supplied",
+                        "url": "",
+                        "author": "client",
+                        "relevance_score": 95,
+                    }
+                if not use_graphic and final_img is None:
                     # Try verified commercial-safe B-roll photo (Openverse -> Wikimedia)
                     if openverse_pool:
                         img, credit, audit = _pick_from_pool(openverse_pool, scene, 2.5, client, top_k=3)
@@ -1784,7 +1867,16 @@ def acquire_scene_visuals(
 
             if final_img is None and (genre == "business_finance" or source == "procedural" and genre == "business_finance"):
                 from aico.video.finance_graphics import render_finance_scene
-                final_img, fmeta = render_finance_scene(scene, width=width, height=height, topic=topic)
+                from aico.video.finance_graphics import derive_growth_series, render_finance_chart_scene
+                _series = derive_growth_series(full_story_text)
+                if _series and idx < len(scenes) - 1:
+                    _chart = "bar" if idx % 2 == 1 else "line"
+                    _hy = 1 if idx == 2 else (2 if idx == 3 else None)
+                    final_img, fmeta = render_finance_chart_scene(
+                        scene, _series, width=width, height=height, chart=_chart, highlight_year=_hy
+                    )
+                else:
+                    final_img, fmeta = render_finance_scene(scene, width=width, height=height, topic=topic)
                 dhash = compute_dhash(final_img)
                 used_dhashes.append(dhash)
                 credit = f"Scene {scene.index}: Zyber finance graphic ({fmeta['illustration_type']}; figures from script: {', '.join(fmeta['figures']) or 'none'}) (CC0)"
@@ -1886,4 +1978,19 @@ def acquire_scene_visuals(
         log.warning("similarity dedupe pass skipped: %s", exc)
 
     write_credits_manifest(scenes, out_dir, title=topic or wiki_topic)
+    try:
+        import json as _json
+        from aico.video import finance_graphics as _fg
+        from aico.video import brand_graphics as _bg
+        layout = {
+            "finance_texts": list(getattr(_fg, "FINANCE_LAYOUT_LOG", [])),
+            "finance_boxes": list(getattr(_fg, "FINANCE_BOX_LOG", [])),
+            "finance_elements": list(getattr(_fg, "FINANCE_ELEMENT_LOG", [])),
+            "brand_texts": list(getattr(_bg, "BRAND_LAYOUT_LOG", [])),
+            "brand_boxes": list(getattr(_bg, "BRAND_BOX_LOG", [])),
+            "ocr_selection_rejects": list(locals().get("ocr_reject_log", [])),
+        }
+        (out_dir / "layout_log.json").write_text(_json.dumps(layout, indent=1), encoding="utf-8")
+    except Exception as exc:
+        log.debug("layout log not written: %s", exc)
     return credits

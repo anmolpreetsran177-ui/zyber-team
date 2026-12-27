@@ -760,6 +760,10 @@ def _draw_benefits_cards(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: flo
         draw.text((x0 + int(118 * s), by), text[:24], font=f_item, fill=(*profile.cream, 255), anchor="lm")
 
 
+BRAND_LAYOUT_LOG: list = []
+BRAND_BOX_LOG: list = []
+
+
 def _draw_cta_card(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile) -> None:
     """Draw a high-converting commercial CTA end-card with brand mark and pill button."""
     s = scale
@@ -780,15 +784,30 @@ def _draw_cta_card(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, pr
 
     bw, bh = int(480 * s), int(96 * s)
     by = cy + int(72 * s)
+    _cta = (profile.cta_text or f"ORDER {profile.short_mark} NOW").upper()
+    label = f"{_cta}  ->"
+    # Button must stay inside the card, and the label must stay inside the button.
+    max_bw = cw - int(80 * s)
+    size = max(24, int(36 * s))
+    while size > 18:
+        f_btn = _load_font(size, bold=True)
+        tw = draw.textlength(label, font=f_btn)
+        if tw + int(72 * s) <= max_bw:
+            break
+        size -= 2
+    f_btn = _load_font(size, bold=True)
+    tw = draw.textlength(label, font=f_btn)
+    bw = int(min(max_bw, max(bw, tw + int(72 * s))))
     draw.rounded_rectangle(
         [cx - bw // 2, by - bh // 2, cx + bw // 2, by + bh // 2],
         radius=bh // 2,
         fill=(*profile.accent, 255),
     )
-    _cta = (profile.cta_text or f"ORDER {profile.short_mark} NOW").upper()
-    if len(_cta) > 22:
-        f_btn = _load_font(max(20, int(28 * s)), bold=True)
-    draw.text((cx, by), f"{_cta}  ->", font=f_btn, fill=(*profile.bg_dark, 255), anchor="mm")
+    draw.text((cx, by), label, font=f_btn, fill=(*profile.bg_dark, 255), anchor="mm")
+    tb = draw.textbbox((cx, by), label, font=f_btn, anchor="mm")
+    BRAND_LAYOUT_LOG.append({"graphic": "cta_card", "text": label, "bbox": [float(v) for v in tb], "size_px": size, "role": "button_label"})
+    BRAND_BOX_LOG.append({"graphic": "cta_card", "bbox": [float(cx - bw // 2), float(by - bh // 2), float(cx + bw // 2), float(by + bh // 2)], "role": "button"})
+    BRAND_BOX_LOG.append({"graphic": "cta_card", "bbox": [float(cx - cw // 2), float(cy - ch // 2), float(cx + cw // 2), float(cy + ch // 2)], "role": "card"})
 
 
 def _draw_product_hero(draw: ImageDraw.ImageDraw, cx: int, cy: int, scale: float, profile: BrandProfile) -> None:

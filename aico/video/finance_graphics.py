@@ -252,7 +252,7 @@ def render_finance_scene(
             yy += 84
         # Distinct accent geometry per scene so statement cards are not near-duplicates
         ax = safe + 40 + (scene.index * 70) % 400
-        d.ellipse([ax, top + 680, ax + 220, top + 900], outline=[EMERALD, BLUE, GOLD][scene.index % 3], width=10)
+        # (decorative circle removed: it sat in the caption band and captions overlapped it)
         d.rectangle([width - safe - 180, 60, width - safe - 40, 78], fill=[GOLD, BLUE, EMERALD][scene.index % 3])
         kind = "statement_card"
 
@@ -261,5 +261,143 @@ def render_finance_scene(
         "rendered_headline": " ".join(hlines[:3]),
         "figures": [f["label"] for f in figs],
         "theme": "finance",
+    }
+    return im, meta
+
+
+# ---------------------------------------------------------------------------
+# Real charts (demo6 chart style) built from a numeric series implied by the script.
+# ---------------------------------------------------------------------------
+FINANCE_ELEMENT_LOG: list[dict[str, Any]] = []
+
+
+def derive_growth_series(script_text: str) -> dict[str, Any] | None:
+    """If the script states a starting amount and a yearly rate (compound growth), build the
+    year-by-year balance series from those script figures only."""
+    low = (script_text or "").lower()
+    if not any(k in low for k in ("compound", "interest", "grow", "invest", "return")):
+        return None
+    figs = extract_figures(script_text)
+    money = [f["value"] for f in figs if f["kind"] == "money"]
+    pct = [f["value"] for f in figs if f["kind"] == "percent"]
+    if not money or not pct:
+        return None
+    principal = money[0]
+    rate = pct[0] / 100.0
+    if principal <= 0 or not (0 < rate < 1):
+        return None
+    years = 10 if "many years" in low or "years" in low else 5
+    vals = [principal * ((1.0 + rate) ** y) for y in range(0, years + 1)]
+    return {"principal": principal, "rate": rate, "years": years, "values": vals,
+            "stated": [f["label"] for f in figs]}
+
+
+def _chart_axes(d, name, gx0, gy0, gx1, gy1):
+    d.line([(gx0, gy1), (gx1, gy1)], fill=SLATE, width=4)
+    d.line([(gx0, gy0), (gx0, gy1)], fill=SLATE, width=4)
+    FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "axis", "bbox": [gx0 - 2, gy0, gx0 + 2, gy1]})
+    FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "axis", "bbox": [gx0, gy1 - 2, gx1, gy1 + 2]})
+
+
+def render_finance_chart_scene(
+    scene,
+    series: dict[str, Any],
+    *,
+    width: int = 1080,
+    height: int = 1920,
+    chart: str = "line",
+    highlight_year: int | None = None,
+) -> tuple[Image.Image, dict[str, Any]]:
+    """Line or bar chart of the derived yearly balances, demo6 style, kept above the caption band."""
+    name = f"S{scene.index}"
+    im = Image.new("RGB", (width, height), BG)
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, width, 12], fill=EMERALD)
+    safe = int(width * 0.05)
+
+    def text(xy, s, font, fill, role="label"):
+        d.text(xy, s, font=font, fill=fill)
+        bb = d.textbbox(xy, s, font=font)
+        FINANCE_LAYOUT_LOG.append({"graphic": name, "text": s, "bbox": [round(float(v), 1) for v in bb], "size_px": font.size, "role": role})
+
+    text((safe + 16, 300), "BUSINESS & FINANCE", _font(48), EMERALD)
+    head = _headline_text(scene.narration)
+    hf = _font(76)
+    y = 370
+    for ln in _wrap_px(head, hf, width - 2 * safe - 16)[:2]:
+        text((safe + 16, y), ln, hf, WHITE, role="title")
+        y += 88
+    d.line([(safe + 16, y + 8), (width - safe - 16, y + 8)], fill=(38, 52, 78), width=2)
+
+    vals = series["values"]
+    years = series["years"]
+    rate_lbl = f"{series['rate'] * 100:g}%"
+    sub = f"Balance of ${series['principal']:,.0f} at {rate_lbl} a year"
+    text((safe + 16, y + 30), sub, _font(50), SLATE)
+
+    gx0, gy0, gx1, gy1 = 250, y + 150, width - safe - 30, 1180
+    gy0 = max(gy0, 640)
+    _chart_axes(d, name, gx0, gy0, gx1, gy1)
+    vmax = max(vals) * 1.12
+    for k in range(0, 5):
+        v = vmax * k / 4.0
+        yy = int(gy1 - (v / vmax) * (gy1 - gy0))
+        d.line([(gx0, yy), (gx1, yy)], fill=(30, 44, 68), width=2)
+        lbl = f"${v:,.0f}"
+        lf = _font(42)
+        text((gx0 - 14 - lf.getlength(lbl), yy - 24), lbl, lf, SLATE)
+    step = (gx1 - gx0) / float(years)
+
+    def px(yr):
+        return int(gx0 + yr * step)
+
+    def py(v):
+        return int(gy1 - (v / vmax) * (gy1 - gy0))
+
+    if chart == "bar":
+        bw = int(step * 0.62)
+        for yr, v in enumerate(vals):
+            x = px(yr)
+            col = GOLD if highlight_year is not None and yr == highlight_year else EMERALD
+            box = [x - bw // 2, py(v), x + bw // 2, gy1]
+            d.rectangle(box, fill=col)
+            FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [float(b) for b in box]})
+            if highlight_year is not None and yr == highlight_year:
+                lf = _font(50)
+                lab = f"${v:,.0f}"
+                text((x - lf.getlength(lab) / 2, py(v) - 64), lab, lf, GOLD)
+    else:
+        pts = [(px(yr), py(v)) for yr, v in enumerate(vals)]
+        # shaded area under the curve counts as content
+        d.polygon(pts + [(pts[-1][0], gy1), (pts[0][0], gy1)], fill=(16, 60, 44))
+        d.line(pts, fill=EMERALD, width=8)
+        for yr, (x, yy) in enumerate(pts):
+            r = 12
+            col = GOLD if highlight_year is not None and yr == highlight_year else EMERALD
+            d.ellipse([x - r, yy - r, x + r, yy + r], fill=col)
+        FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "area", "bbox": [pts[0][0], min(p[1] for p in pts), pts[-1][0], gy1]})
+        if highlight_year is not None:
+            x, yy = pts[highlight_year]
+            lab = f"Year {highlight_year}: ${vals[highlight_year]:,.0f}"
+            lf = _font(50)
+            tx = min(max(gx0 + 10, x - lf.getlength(lab) / 2), gx1 - lf.getlength(lab))
+            text((tx, max(gy0, yy - 80)), lab, lf, GOLD)
+        else:
+            lab = f"Year {years}: ${vals[-1]:,.0f}"
+            lf = _font(50)
+            x, yy = pts[-1]
+            text((x - lf.getlength(lab) - 20, yy + 20), lab, lf, EMERALD)
+    xf = _font(42)
+    for yr in range(0, years + 1, 2 if years > 6 else 1):
+        lab = str(yr)
+        text((px(yr) - xf.getlength(lab) / 2, gy1 + 16), lab, xf, SLATE)
+    text((gx0 + (gx1 - gx0) / 2 - 60, gy1 + 70), "Years", _font(44), SLATE)
+    meta = {
+        "illustration_type": f"finance_{chart}_chart_{scene.index}",
+        "rendered_headline": head,
+        "figures": series["stated"],
+        "theme": "finance",
+        "chart": chart,
+        "series": [round(v, 2) for v in vals],
     }
     return im, meta

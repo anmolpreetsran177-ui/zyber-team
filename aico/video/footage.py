@@ -1296,6 +1296,7 @@ def render_product_footage_video(
         style=cfg.caption_style,
         width=cfg.width,
         height=cfg.height,
+        scene_cuts=[e for _, e in spans[:-1]],
     )
     music_wav = generate_ambient_bed(
         wdir / "music.wav", total_audio_dur + 1.5, mood=plan.mood or "upbeat"

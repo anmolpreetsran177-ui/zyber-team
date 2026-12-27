@@ -150,7 +150,31 @@ def reconcile_words_with_script(
         if en <= st + 0.02:
             en = round(st + 0.08, 3)
         final.append(WordTiming(word=item.word, start=round(st, 3), end=round(en, 3)))
-    return final
+    if any(w.end - w.start > 2.5 for w in final):
+        log.warning("stretched ASR word timing detected; using proportional scene timings")
+        return clamp_stretched_words(prop)
+    return clamp_stretched_words(final)
+
+
+def clamp_stretched_words(
+    words: list[WordTiming],
+    *,
+    max_word_sec: float = 1.4,
+) -> list[WordTiming]:
+    """Defence in depth against a stretched ASR word holding one caption for seconds.
+
+    If any word lasts longer than 2.5s (the stuck-caption signature) and scene spans are known,
+    the whole track falls back to proportional per-scene timings, which follow the real audio.
+    Otherwise any word longer than max_word_sec is trimmed to that length."""
+    if not words:
+        return words
+    out: list[WordTiming] = []
+    for i, w in enumerate(words):
+        end = w.end
+        if end - w.start > max_word_sec:
+            end = w.start + max_word_sec
+        out.append(WordTiming(word=w.word, start=w.start, end=round(end, 3)))
+    return out
 
 
 def align_words_whisper(
@@ -179,7 +203,11 @@ def align_words_whisper(
         if _sr != 16000 and len(_pcm) > 0:
             _new_len = int(round(len(_pcm) * 16000.0 / _sr))
             _pcm = _np.interp(_np.linspace(0, len(_pcm) - 1, _new_len), _np.arange(len(_pcm)), _pcm).astype(_np.float32)
-        prompt_txt = " ".join(s.narration.strip() for s in (scenes or []) if s.narration.strip())[:220] or None
+        # No initial_prompt: on short TTS narration tiny.en treated the prompt as already decoded and
+        # skipped the opening words, emitting a few stretched words (e.g. "their" 0.26-4.8s,
+        # "beds." 4.8-14.32s). Reconciliation then squeezed the skipped script words into the start
+        # and the stretched word held one caption on screen for 5-8s across several scenes (P7 bug).
+        prompt_txt = None
         segments, _info = model.transcribe(
             _pcm,
             word_timestamps=True,
@@ -244,6 +272,102 @@ def is_dangling_caption_chunk(text: str) -> bool:
         return False
     last_clean = re.sub(r"[^a-zA-Z']", "", tokens[-1]).lower()
     return last_clean in _DANGLING_END_WORDS
+
+
+def _repair_name_list_chunks(
+    chunks: list[list[WordTiming]],
+    *,
+    max_chunk_chars: int,
+) -> list[list[WordTiming]]:
+    """Keep coordinated name lists together.
+
+    "Frank Morris | and brothers John | and Clarence Anglin" leaves the fragment
+    "AND BROTHERS JOHN". When the two list chunks fit together (slightly longer
+    chunks are fine, the font auto-shrinks), merge them: "AND BROTHERS JOHN AND
+    CLARENCE ANGLIN"."""
+    out = [list(c) for c in chunks]
+    # A verb glued onto the end of the second name ("... ANGLIN DUG") is split off first.
+    for k in range(1, len(out)):
+        c = out[k]
+        if (
+            len(c) >= 3
+            and c[0].word.lower().strip(",") == "and"
+            and not c[-1].word[:1].isupper()
+            and c[-2].word[:1].isupper()
+        ):
+            out.insert(k + 1, [c[-1]])
+            out[k] = c[:-1]
+    i = 0
+    while i < len(out) - 1:
+        cur, nxt = out[i], out[i + 1]
+        if (
+            len(cur) >= 2
+            and nxt
+            and cur[0].word.lower().strip(",") == "and"
+            and nxt[0].word.lower().strip(",") == "and"
+            and cur[-1].word[:1].isupper()
+            and not cur[-1].word.endswith((".", ",", "!", "?"))
+            and any(w.word[:1].isupper() for w in nxt[1:])
+        ):
+            merged = cur + nxt
+            if len(merged) <= 6 and len(" ".join(w.word for w in merged)) <= max_chunk_chars + 20:
+                out[i] = merged
+                del out[i + 1]
+                continue
+        i += 1
+    return [c for c in out if c]
+
+
+def _merge_orphan_chunks(
+    chunks: list[list[WordTiming]],
+    cuts: list[float],
+    *,
+    max_chunk_chars: int,
+) -> list[list[WordTiming]]:
+    """Fold one-word orphan chunks ("AND", "AS", "DUG", "FRANK") into a neighbour in the same scene."""
+
+    def scene_of(w: WordTiming) -> int:
+        mid = (w.start + min(w.end, w.start + 0.6)) / 2.0
+        return sum(1 for c in cuts if mid >= c)
+
+    def orphan(c: list[WordTiming]) -> bool:
+        return len(c) == 1 and not c[0].word.endswith((".", "!", "?"))
+
+    out = [list(c) for c in chunks]
+    changed = True
+    while changed:
+        changed = False
+        for i, c in enumerate(out):
+            if not orphan(c):
+                continue
+            prev = out[i - 1] if i > 0 else None
+            nxt = out[i + 1] if i + 1 < len(out) else None
+            opts = []
+            if prev and scene_of(prev[-1]) == scene_of(c[0]) and not prev[-1].word.endswith((".", "!", "?", ";")):
+                opts.append((len(prev), "prev"))
+            if nxt and scene_of(nxt[0]) == scene_of(c[0]):
+                opts.append((len(nxt), "next"))
+            if not opts:
+                continue
+            opts.sort()
+            for _, side in opts:
+                if side == "prev":
+                    merged = prev + c
+                    if len(merged) <= 5 and len(" ".join(w.word for w in merged)) <= max_chunk_chars + 8:
+                        out[i - 1] = merged
+                        del out[i]
+                        changed = True
+                        break
+                else:
+                    merged = c + nxt
+                    if len(merged) <= 5 and len(" ".join(w.word for w in merged)) <= max_chunk_chars + 8:
+                        out[i + 1] = merged
+                        del out[i]
+                        changed = True
+                        break
+            if changed:
+                break
+    return out
 
 
 def _group_words_into_safe_chunks(
@@ -624,6 +748,7 @@ def build_ass_subtitles(
     height: int = 1920,
     words_per_chunk: int = 3,
     margin_v_override: int | None = None,
+    scene_cuts: list[float] | None = None,
 ) -> Path:
     """Write a phone-readable ASS subtitle file (~6-8% of frame height in 9:16, lower-third safe zone,
     strong semi-opaque backdrop box contrast, max 2 lines, active-word karaoke highlight)."""
@@ -726,11 +851,44 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f"Dialogue: 1,0:00:00.10,0:00:02.60,TitleCard,,0,0,0,,{{\\fad(200,400){t_fs_tag}}}{clean_title}"
         )
 
-    chunks = _group_words_into_safe_chunks(
-        words,
-        words_per_chunk=words_per_chunk,
-        max_chunk_chars=max_chunk_chars,
-    )
+    cuts = sorted(float(c) for c in (scene_cuts or []) if c and c > 0.05)
+
+    def _scene_of(w: WordTiming) -> int:
+        mid = (w.start + min(w.end, w.start + 0.6)) / 2.0
+        return sum(1 for c in cuts if mid >= c)
+
+    chunks = []
+    if cuts:
+        # Chunk inside each scene so no caption chunk (and no caption event) crosses a scene cut.
+        groups: dict[int, list[WordTiming]] = {}
+        for w in words:
+            groups.setdefault(_scene_of(w), []).append(w)
+        for key in sorted(groups):
+            chunks.extend(
+                _group_words_into_safe_chunks(
+                    groups[key],
+                    words_per_chunk=words_per_chunk,
+                    max_chunk_chars=max_chunk_chars,
+                )
+            )
+    else:
+        chunks = _group_words_into_safe_chunks(
+            words,
+            words_per_chunk=words_per_chunk,
+            max_chunk_chars=max_chunk_chars,
+        )
+    chunks = _merge_orphan_chunks(chunks, cuts, max_chunk_chars=max_chunk_chars)
+    chunks = _repair_name_list_chunks(chunks, max_chunk_chars=max_chunk_chars)
+    chunks = _merge_orphan_chunks(chunks, cuts, max_chunk_chars=max_chunk_chars)
+
+    def _limit_end(seg_start: float, seg_end: float) -> float:
+        # Never hold one caption event longer than 2.4s, and never across a scene cut.
+        seg_end = min(seg_end, seg_start + 2.4)
+        for c in cuts:
+            if seg_start < c < seg_end:
+                seg_end = c
+                break
+        return seg_end
 
     for chunk in chunks:
         words_upper = [_ass_escape(w.word.upper()) for w in chunk]
@@ -748,11 +906,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if style == "karaoke":
             for active_idx, active_w in enumerate(chunk):
                 seg_start = active_w.start
+                for c in cuts:
+                    if seg_start < c and _scene_of(active_w) > 0 and c <= (active_w.start + min(active_w.end, active_w.start + 0.6)) / 2.0:
+                        seg_start = c
                 # End exactly where the next word starts: a minimum-duration floor here made very short
                 # words overlap the next karaoke event, drawing the same caption twice, stacked.
                 seg_end = chunk[active_idx + 1].start if active_idx + 1 < len(chunk) else active_w.end
+                raw_end = seg_end
+                seg_end = _limit_end(seg_start, seg_end)
                 if seg_end <= seg_start:
-                    seg_end = seg_start + 0.02
+                    if raw_end > seg_start + 0.05 and active_idx + 1 == len(chunk):
+                        seg_end = min(raw_end, seg_start + 2.4)
+                    else:
+                        continue
                 rendered_lines: list[str] = []
                 for grp in line_groups:
                     parts: list[str] = []
@@ -770,7 +936,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 )
         else:
             seg_start = chunk[0].start
-            seg_end = max(seg_start + 0.12, chunk[-1].end)
+            seg_end = _limit_end(seg_start, max(seg_start + 0.12, chunk[-1].end))
             rendered_lines = [" ".join(words_upper[j] for j in grp) for grp in line_groups]
             line_text = fs_prefix + r"\N".join(rendered_lines)
             events.append(

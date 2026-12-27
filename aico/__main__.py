@@ -67,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     vmake.add_argument("--send-telegram", action="store_true")
     vmake.add_argument("--chat-id", type=int, default=0)
     vmake.add_argument("--brand-client", type=int, default=0, help="Client id whose stored /brand profile (colors, logo, CTA) is applied")
+    vmake.add_argument("--project", type=int, default=0, help="Project id whose client footage/photos are used for product_promo")
     vmake.add_argument("--genre", default="", help="Genre preset: historical_doc, crime_mystery, educational, business_finance, product_promo, podcast_clip")
 
     vclip = sub.add_parser("video-clip", help="Pipeline B: Long-Video-to-Shorts vertical clipper")
@@ -209,6 +210,35 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Using stored brand profile for client {brand_client}")
                 else:
                     print(f"No stored brand profile for client {brand_client}")
+            # Client footage/photos: --project, project:<id> in the payload (Telegram /request_video), or projects of --brand-client
+            import re as _re
+            project_id = getattr(args, "project", 0) or 0
+            pm = _re.match(r"\s*project:(\d+)\|(?:aspect:[^|]*\|)?(.*)$", topic, flags=_re.S)
+            if pm:
+                project_id = project_id or int(pm.group(1))
+                topic = pm.group(2).strip()
+            try:
+                from aico.agency.clients import get_project, list_project_media, list_projects
+                media: list = []
+                if project_id:
+                    media = list_project_media(company.memory, project_id)
+                    proj = get_project(company.memory, project_id)
+                    if proj and not brand_client:
+                        from aico.agency.clients import get_brand_profile
+                        stored = get_brand_profile(company.memory, int(proj["client_id"]))
+                        if stored:
+                            stored = dict(stored)
+                            stored.setdefault("client_id", int(proj["client_id"]))
+                            cfg.stored_brand = stored
+                elif brand_client:
+                    for pr in list_projects(company.memory):
+                        if int(pr.get("client_id") or 0) == int(brand_client):
+                            media.extend(list_project_media(company.memory, int(pr["id"])))
+                if media:
+                    cfg.client_media = media
+                    print(f"Using {len(media)} client media file(s) for product_promo")
+            except Exception as exc:
+                print(f"Client media lookup skipped: {exc}")
             job_id = args.job_id
             if not job_id:
                 job = enqueue_video_job(company.memory, kind="makevideo", payload=topic, duration=cfg.duration, chat_id=args.chat_id or None)

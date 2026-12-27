@@ -546,7 +546,7 @@ def _run_creative_qc(
                 real_photos += 1
                 reason = None
                 if any(w in story_all.lower() for w in ("mary celeste", "brigantine", "alcatraz", "prison", "1872", "1962")):
-                    reason = archival_subject_reject(story_all, meta_txt, _ents)
+                    reason = archival_subject_reject(story_all, meta_txt, _ents, scene_text=s.narration or "")
                 else:
                     c = _dc(story_all, meta_txt)
                     if c:
@@ -894,6 +894,19 @@ def run_qc(
         dup_pen = 0
         cap_read = 100
         trans_ok = True
+
+    # Pixel-level gates (P8): caption timing from ASS, OCR brand text on pre-caption scene images,
+    # graphic/caption-band overlap + empty-frame coverage, CTA button layout.
+    try:
+        from aico.video.pixel_qc import run_pixel_gates
+        px = run_pixel_gates(video_path, captions_path=captions_path, scenes=scenes, script_text=script_text)
+        metrics["pixel_qc"] = px
+        if px.get("issues"):
+            creative_issues = list(creative_issues) + [f"pixel_qc: {i}" for i in px["issues"]]
+            overall_passed = False
+            overall_score = min(overall_score, 60)
+    except Exception as exc:
+        metrics["pixel_qc_error"] = str(exc)
 
     return QCReport(
         passed=overall_passed,

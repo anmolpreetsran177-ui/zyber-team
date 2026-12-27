@@ -271,6 +271,7 @@ def render_script_to_video(
         style=cfg.caption_style,
         width=cfg.width,
         height=cfg.height,
+        scene_cuts=[e for _, e in spans[:-1]],
     )
 
     # 3. Ambient royalty-free music bed
@@ -295,6 +296,7 @@ def render_script_to_video(
             max_card_ratio=genre_card_ratio,
             stored_brand=getattr(cfg, "stored_brand", None),
             genre=str(getattr(cfg, "genre", "") or ""),
+            client_media=getattr(cfg, "client_media", None),
         )
         # Use crisp hard cuts on brand motion-graphics promos to eliminate ghosted double headlines
         has_brand_cards = is_brand_promo or any((s.visual_audit or {}).get("source") == "brand_graphics" for s in plan.scenes)
