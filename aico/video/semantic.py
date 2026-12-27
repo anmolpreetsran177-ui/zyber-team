@@ -396,6 +396,7 @@ def inspect_image_with_gemini_vision(
     timeout: float = 20.0,
     min_relevance: int = 65,
     min_cleanliness: int = 60,
+    is_promo: bool = False,
 ) -> VisionVerdict | None:
     """Use free-tier Gemini Vision to inspect actual image pixels against the scene and era.
 
@@ -425,7 +426,16 @@ def inspect_image_with_gemini_vision(
         "For historical documentaries, authentic period paintings, engravings, portraits of relevant figures, "
         "sailing ships, cabins, harbors, letters, and archival artifacts that fit the topic and era SHOULD "
         "score 70-95 even if the exact camera angle differs from the desired visual.\n"
-        "REJECT images (relevance < 50 or era_match=false) that depict unrelated subjects, wrong historical era "
+        + (
+            "For commercial product promos/ads (including fictional or boutique demo brands), clean, high-resolution, "
+            "unbranded lifestyle B-roll photography that authentically fits the product category and scene mood "
+            "(such as roasted coffee beans, iced coffee glasses, espresso pours, cafe tables, or laptop workspaces) "
+            "SHOULD score 75-92 even without a specific brand bottle or label. Still REJECT watermarks, competitor logos/brand text, "
+            "blurry/cluttered shots, or unrelated objects.\n"
+            if is_promo
+            else ""
+        )
+        + "REJECT images (relevance < 50 or era_match=false) that depict unrelated subjects, wrong historical era "
         "(e.g. modern people on a beach/pier, modern warships, satellite photos, modern cars/buildings in a "
         "pre-1950 story), overgrown forest ruins for an ocean ship, broken museum vases, decorative boxes/souvenirs, "
         "stamps, text screenshots, diagrams, or watermarks.\n"

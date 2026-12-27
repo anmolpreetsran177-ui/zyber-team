@@ -918,6 +918,8 @@ def _verify_candidate_semantically(
     verify_vision: bool = True,
     min_vision_relevance: int = 62,
     vision_cache: dict[str, Any] | None = None,
+    vision_rejected_keys: set[str] | None = None,
+    is_promo: bool = False,
 ) -> tuple[bool, dict[str, Any]]:
     """Hard semantic gate: commercial license + pHash dedup + era check + optional Gemini Vision inspection."""
     ok_lic, lic_clean = verify_commercial_license(cand.license or cand.credit)
@@ -958,6 +960,7 @@ def _verify_candidate_semantically(
                 topic=topic,
                 era_label=era.label,
                 min_relevance=min_vision_relevance,
+                is_promo=is_promo,
             )
             if vision_cache is not None and verdict is not None:
                 vision_cache[cache_key] = verdict
@@ -975,6 +978,12 @@ def _verify_candidate_semantically(
                     verdict.visual_cleanliness,
                     verdict.reject_reason,
                 )
+                if vision_rejected_keys is not None and (verdict.relevance_score <= 45 or not verdict.era_match):
+                    skey_rej = normalize_source_key(title=cand.title, url=cand.url)
+                    if skey_rej:
+                        vision_rejected_keys.add(skey_rej)
+                    if cand.url:
+                        vision_rejected_keys.add(cand.url)
                 return False, {}
         elif cand.source in ("wikipedia", "commons_category") and meta_score >= 48:
             # Curated archival image from the exact subject's Wikipedia article / Commons category
@@ -1024,6 +1033,8 @@ def acquire_scene_visuals(
     used_source_keys: set[str] = set()
     used_dhashes: list[int] = []
     vision_cache: dict[str, Any] = {}
+    vision_rejected_keys: set[str] = set()
+    recrop_counts: dict[str, int] = {}
     approved_raw_photos: list[tuple[int, Image.Image, str, str, dict[str, Any]]] = []
     state: dict[str, Any] = {"pollinations_blocked": False}
 
@@ -1061,7 +1072,9 @@ def acquire_scene_visuals(
         skey = normalize_source_key(title=cand.title, url=cand.url)
         if cand.url in used_urls or cand.title.strip().lower() in used_titles:
             return True
-        if skey and skey in used_source_keys:
+        if skey and (skey in used_source_keys or skey in vision_rejected_keys):
+            return True
+        if cand.url and cand.url in vision_rejected_keys:
             return True
         return False
 
@@ -1109,6 +1122,8 @@ def acquire_scene_visuals(
                 used_dhashes=used_dhashes,
                 verify_vision=verify_vision,
                 vision_cache=vision_cache,
+                vision_rejected_keys=vision_rejected_keys,
+                is_promo=promo_mode,
             )
             if ok:
                 _mark_used(cand)
@@ -1121,7 +1136,7 @@ def acquire_scene_visuals(
         queries: list[str],
         min_score: float = 2.5,
     ) -> tuple[Image.Image | None, str, dict[str, Any]]:
-        for qi, q in enumerate(queries[:2]):
+        for qi, q in enumerate(queries[: (3 if promo_mode else 2)]):
             if qi > 0:
                 time.sleep(0.5)
             cands = _search_wikimedia_candidates(client, q, limit=14)
@@ -1149,6 +1164,8 @@ def acquire_scene_visuals(
                     used_dhashes=used_dhashes,
                     verify_vision=verify_vision,
                     vision_cache=vision_cache,
+                    vision_rejected_keys=vision_rejected_keys,
+                    is_promo=promo_mode,
                 )
                 if ok:
                     _mark_used(cand)
@@ -1162,12 +1179,14 @@ def acquire_scene_visuals(
             if any(w in low for w in ("bean", "roast", "small-batch", "origin", "blend")):
                 qs.append("roasted coffee beans")
             if any(w in low for w in ("cold brew", "ice", "glass", "pour", "concentrate", "milk", "texture", "sip")):
-                qs.append("iced coffee")
+                qs.append("iced coffee glass")
+                qs.append("cold brew coffee")
                 qs.append("espresso coffee pour")
             if any(w in low for w in ("focus", "work", "desk", "laptop", "morning", "productivity")):
-                qs.append("laptop coffee desk")
+                qs.append("coffee cup desk")
+                qs.append("latte art coffee")
             if not qs:
-                qs.extend(["roasted coffee beans", "latte art coffee"])
+                qs.extend(["roasted coffee beans", "iced coffee glass", "latte art coffee"])
         return qs + _build_scene_queries(scene)
 
     def _should_use_brand_graphic_first(idx: int, scene: Scene) -> bool:
@@ -1206,7 +1225,7 @@ def acquire_scene_visuals(
                             client,
                             scene,
                             _promo_photo_queries(scene),
-                            min_score=2.0,
+                            min_score=1.0,
                         )
                     if img is not None:
                         final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)
@@ -1320,9 +1339,18 @@ def acquire_scene_visuals(
                 approved_raw_photos.append((scene.index, img, str(audit.get("source_key", "")), credit, dict(audit)))
             elif source != "procedural" and approved_raw_photos:
                 # Intentional documentary Ken Burns detail re-crop of an already-approved NON-consecutive on-topic photo
+                # Strictly cap at 1 re-crop per source image (max 2 appearances total) and prefer least-reused scenic/non-portrait assets
+                def _recrop_rank(item: tuple[int, Image.Image, str, str, dict[str, Any]]) -> tuple[int, int, int]:
+                    p_idx, _, p_skey, _, p_audit = item
+                    title_low = f"{p_audit.get('source_title', '')} {p_audit.get('depicted', '')}".lower()
+                    is_portrait = 1 if any(w in title_low for w in ("portrait", "captain", "sir ", "doyle", "seated", "man ", "bust")) else 0
+                    return (recrop_counts.get(p_skey, 0), is_portrait, -int(p_audit.get("relevance_score", 75)))
+
                 recrop_picked = False
-                for p_idx, p_raw, p_skey, p_credit, p_audit in approved_raw_photos:
+                for p_idx, p_raw, p_skey, p_credit, p_audit in sorted(approved_raw_photos, key=_recrop_rank):
                     if abs(scene.index - p_idx) < 2 or (p_skey and p_skey == prev_source_key):
+                        continue
+                    if p_skey and recrop_counts.get(p_skey, 0) >= 1:
                         continue
                     for variant in range(4):
                         cand_crop = _create_detail_recrop(p_raw, variant + scene.index, width=width, height=height, mood=mood)
@@ -1331,6 +1359,8 @@ def acquire_scene_visuals(
                         if not is_dup:
                             final_img = cand_crop
                             used_dhashes.append(dhash)
+                            if p_skey:
+                                recrop_counts[p_skey] = recrop_counts.get(p_skey, 0) + 1
                             credit = f"Scene {scene.index}: Detail re-crop of Scene {p_idx} ({p_audit.get('license', 'Public Domain')})"
                             audit = {
                                 "source": p_audit.get("source", "wikipedia"),

@@ -279,3 +279,95 @@ def test_visual_validator_and_qc_reject_near_black_images(tmp_path: Path) -> Non
     assert metrics["near_black_scenes"] == [1]
     assert any("near-black" in i for i in issues)
     assert score <= 85
+
+
+def test_mid_video_grab_your_glass_never_triggers_cta() -> None:
+    pytest.importorskip("PIL")
+    from aico.video.brand_graphics import (
+        extract_brand_profile,
+        render_brand_scene,
+        score_brand_scene_relevance,
+    )
+
+    topic = "Commercial product promo for Apex Coffee Roasters (fictional demo brand)"
+    mid_scene = Scene(5, "Just grab your glass and fill it with ice.", "iced coffee glass", ["glass", "ice"])
+    last_scene = Scene(10, "Order Apex Coffee Roasters today.", "cta", ["order", "today"])
+    profile = extract_brand_profile(topic, [mid_scene, last_scene])
+
+    _, mid_meta = render_brand_scene(mid_scene, profile, is_first=False, is_last=False)
+    assert mid_meta["illustration_type"] == "iced_glass"
+    assert score_brand_scene_relevance(mid_scene, mid_meta, topic=topic) >= 75
+
+    _, last_meta = render_brand_scene(last_scene, profile, is_first=False, is_last=True)
+    assert last_meta["illustration_type"] == "cta"
+
+
+def test_qc_flags_excessive_source_reuse_above_two_scenes(tmp_path: Path) -> None:
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw
+
+    imgs = []
+    for idx, color in enumerate(((20, 40, 80), (90, 30, 30), (30, 90, 40), (70, 70, 20), (40, 20, 90)), start=1):
+        im = Image.new("RGB", (320, 320), color)
+        dr = ImageDraw.Draw(im)
+        dr.rectangle([idx * 25, idx * 15, idx * 25 + 110, idx * 15 + 140], fill=(240, 220, 180))
+        fp = tmp_path / f"r{idx}.jpg"
+        im.save(fp)
+        imgs.append(fp)
+
+    scenes = [
+        Scene(1, "Captain Briggs lap desk held personal letters.", "desk", ["desk"], image_path=imgs[0], visual_audit={"source": "wikipedia", "source_key": "lap desk briggs", "license": "CC0", "commercial_safe": True, "relevance_score": 88, "era_match": True, "is_recrop": False}),
+        Scene(2, "The brigantine sailed through Atlantic fog.", "ship", ["ship"], image_path=imgs[1], visual_audit={"source": "wikipedia", "source_key": "ship amazon", "license": "Public Domain", "commercial_safe": True, "relevance_score": 88, "era_match": True, "is_recrop": False}),
+        Scene(3, "Personal items stayed untouched in the cabin.", "cabin", ["cabin"], image_path=imgs[2], visual_audit={"source": "wikipedia", "source_key": "lap desk briggs", "license": "CC0", "commercial_safe": True, "relevance_score": 82, "era_match": True, "is_recrop": True}),
+        Scene(4, "Barrels of alcohol remained sealed in the hold.", "barrels", ["barrels"], image_path=imgs[3], visual_audit={"source": "wikimedia", "source_key": "wooden barrels", "license": "CC-BY-SA", "commercial_safe": True, "relevance_score": 88, "era_match": True, "is_recrop": False}),
+        Scene(5, "What happened to the missing crew remains unknown.", "mystery", ["crew"], image_path=imgs[4], visual_audit={"source": "wikipedia", "source_key": "lap desk briggs", "license": "CC0", "commercial_safe": True, "relevance_score": 80, "era_match": True, "is_recrop": True}),
+    ]
+    _, _, issues, metrics = _run_creative_qc(video_path=tmp_path / "v.mp4", scenes=scenes, title="Mary Celeste")
+    assert metrics["duplicate_source_pairs"] >= 1
+    assert any("excessive_source_reuse" in i for i in issues)
+
+
+def test_vision_rejected_candidate_is_blacklisted_across_scenes(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PIL")
+    from PIL import Image
+    from aico.video.semantic import VisionVerdict, detect_story_era
+    from aico.video.visuals import _CandidatePhoto, _verify_candidate_semantically
+
+    def fake_vision(*args, **kwargs):
+        return VisionVerdict(
+            relevance_score=30,
+            era_match=True,
+            visual_cleanliness=90,
+            depicted="Portrait of Arthur Conan Doyle",
+            reject_reason="Unrelated fiction author",
+            accepted=False,
+            method="fake",
+        )
+
+    monkeypatch.setattr("aico.video.visuals.inspect_image_with_gemini_vision", fake_vision)
+    cand = _CandidatePhoto(
+        url="https://example.org/doyle.jpg",
+        title="File:Arthur Conan Doyle by Herbert Rose Barraud 1893.jpg",
+        description="Portrait of Arthur Conan Doyle",
+        categories="Mary Celeste",
+        credit="Wikipedia/Wikimedia Commons: File:Arthur Conan Doyle by Herbert Rose Barraud 1893.jpg (Public Domain)",
+        width=800,
+        height=1000,
+        license="Public Domain",
+        source="wikipedia",
+    )
+    img = Image.new("RGB", (320, 320), (80, 60, 40))
+    rej: set[str] = set()
+    ok, _ = _verify_candidate_semantically(
+        img,
+        cand,
+        Scene(6, "The captain's belongings remained undisturbed.", "cabin", ["cabin"]),
+        topic="Mary Celeste 1872",
+        era=detect_story_era("Mary Celeste 1872"),
+        used_dhashes=[],
+        verify_vision=True,
+        vision_rejected_keys=rej,
+    )
+    assert not ok
+    assert "https://example.org/doyle.jpg" in rej
+    assert "arthur conan doyle by herbert rose barraud 1893" in rej

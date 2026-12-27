@@ -213,8 +213,11 @@ def _pick_illustration_type(
     used_illus_counts: dict[str, int] | None = None,
 ) -> str:
     low = f"{scene.narration} {' '.join(scene.keywords)}".lower()
-    if is_last or any(w in low for w in ("order today", "shop now", "get yours", "today with", "visit ", "order now", "grab your")):
+    if is_last:
         return "cta"
+    if not is_first and any(w in low for w in ("order today", "shop now", "get yours", "visit ", "order now", "link in bio", "claim your")):
+        if not any(w in low for w in ("glass", "ice", "pour", "stir", "milk", "water", "cup")):
+            return "cta"
 
     matched: list[str] = []
     if any(w in low for w in ("30 second", "thirty second", "seconds", "fast", "quick", "instant", "rush", "minute", "watch how")):

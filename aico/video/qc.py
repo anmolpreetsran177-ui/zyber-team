@@ -267,6 +267,10 @@ def _run_creative_qc(
             if skey:
                 scene_keys.append((s.index, skey, bool(audit.get("is_recrop", False))))
 
+        key_occurrences: dict[str, list[int]] = {}
+        for idx_s, sk, _ in scene_keys:
+            key_occurrences.setdefault(sk, []).append(idx_s)
+
         for i in range(len(scene_keys)):
             for j in range(i + 1, len(scene_keys)):
                 idx_a, key_a, recrop_a = scene_keys[i]
@@ -278,6 +282,10 @@ def _run_creative_qc(
                         consecutive_dups.append((idx_a, idx_b))
                     elif not (recrop_a or recrop_b):
                         source_dup_pairs.append((idx_a, idx_b, "duplicate_source_asset"))
+
+        for sk, idxs in key_occurrences.items():
+            if len(idxs) > 2:
+                source_dup_pairs.append((idxs[0], idxs[2], "excessive_source_reuse"))
 
         metrics["duplicate_visual_pairs"] = len(dup_pairs)
         metrics["duplicate_source_pairs"] = len(source_dup_pairs)
