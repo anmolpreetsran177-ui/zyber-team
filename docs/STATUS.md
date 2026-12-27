@@ -1,10 +1,10 @@
 # Zyber Commercial AI Agency — Verified Status & Evidence Ledger
 
 **Updated:** 2026-12-27 (IST)  
-**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`)  
+**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`)  
 **Live Dashboard & Portfolio:** https://anmolpreetsran177-ui.github.io/zyber-team/ (HTTP 200 verified)  
 **Budget Spent:** $0.00  
-**Unit Tests:** 92/92 passing locally (`pytest -q`); CI green on `main`.
+**Unit Tests:** 95/95 passing locally (`pytest -q`); CI green on `main`.
 
 ---
 
@@ -27,8 +27,8 @@
 
 | Demo | Final Run URL | Tech QC | Creative QC | Overall | Honest Visual Inspection Notes |
 |---|---|---|---|---|---|
-| **Demo 1:** Mary Celeste (1872 Historical Mystery) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52078246999 | **100/100 (PASS)** | **98/100 (PASS)** | **98/100 (PASS)** | 43.21s, 18.84 MB, 1080x1920, -15.4 LUFS, 100% script-reconciled subtitle accuracy (WER 0.0, no split numbers), 10/11 Vision-verified scenes, 0 near-black frames, 0 fallbacks, 0 duplicates. Contact sheet verified: wooden barrels &amp; ship cabin dining table replace the earlier dark night shot. |
-| **Demo 2:** Apex Coffee Roasters (Fictional Demo Brand Promo) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52079022449 | **100/100 (PASS)** | **86/100 (PASS)** | **86/100 (PASS)** | 38.03s, 7.89 MB, 1080x1920, -15.6 LUFS, 100% script-reconciled captions (WER 0.0, no "POOR"/"POUR" typo), crisp hard cuts (no ghosted transition overlap), 0 repeated or clipped headlines, 0 dHash duplicates. Honestly capped at &lt;=88 for all-graphics promo; Scene 5 honestly flagged for an early CTA card triggered by "grab your glass". |
+| **Demo 1:** Mary Celeste (1872 Historical Mystery) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52091231813 | **100/100 (PASS)** | **97/100 (PASS)** | **97/100 (PASS)** | 41.20s, 17.63 MB, 1080x1920, -15.4 LUFS, 100% script-reconciled captions (WER 0.0), 11/11 Vision-verified scenes, 0 fallbacks, 0 modern interiors, max 1 re-crop per source image. Honest notes: Scene 3/8 still shows Arthur Conan Doyle (accepted by Vision as Mary Celeste lore), and Scene 6's re-crop frames yellow harbor sky without the ship. |
+| **Demo 2:** Apex Coffee Roasters (Fictional Demo Brand Promo) | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52091234737 | **100/100 (PASS)** | **93/100 (PASS)** | **93/100 (PASS)** | 45.47s, 10.53 MB, 1080x1920, -15.3 LUFS, 100% script-reconciled captions (WER 0.0), 0 creative issues, 4 real Vision-verified cold-brew/workspace B-roll photos mixed with 7 distinct brand motion-graphics cards, 0 repeated headlines, single closing CTA. Honest note: Scenes 2 &amp; 8 are two different angles from the same Wikimedia cold-brew grinder photo series. |
 | **Demo 3:** Public-Domain NASA Interview Vertical Clip | https://github.com/anmolpreetsran177-ui/zyber-team/actions/runs/52079024916 | **100/100 (PASS)** | **100/100 (PASS)** | **100/100 (PASS)** | 28.1s, 12.8 MB, 1080x1920, -15.2 LUFS. Cut from a clean, uncaptioned public-domain NASA HD interview source: crisp single karaoke captions (no double-caption stacking) and no ellipsis truncation. |
 
 *(Earlier rejected runs retained for transparency: Mary Celeste `52064908264` creative 59 FAIL & `52066175152` creative 29 FAIL; Apex Coffee `52065412525` creative 25 FAIL, `52068683128` creative 65 FAIL, `52069796609` creative 72 FAIL — all honestly blocked by Dual QC until fixed.)*
@@ -37,8 +37,8 @@
 
 ## 3. Verified Limitations & Honest Weaknesses Remaining
 
-1. **Promo Live B-Roll Photo Mixing (Demo 2):** In the latest passing run (`52079022449`), Creative QC honestly capped the all-graphics promo at 86/100 (max 88 without live photos) because free Openverse/Wikimedia coffee B-roll was rate-limited on that run (run `52078249641` did mix in a Vision-verified Wikimedia espresso-pour photo). Adding a free **Pexels API** or **Pixabay API** key ($0 free tier) will reliably mix real lifestyle B-roll into every ad. Also, Scene 5's narration ("grab your glass") triggered a mid-video CTA graphic instead of an iced-glass graphic.
+1. **Promo Live B-Roll Variety (Demo 2):** Fixed in commit `33827b3` — run `52091234737` now mixes 4 real Vision-verified commercial-safe Wikimedia coffee & workspace B-roll photos with 7 designed motion-graphics cards (Creative QC 93/100, 0 creative issues, no premature mid-video CTA). Two of the four photos come from the same Wikimedia cold-brew grinder series (`02.jpg` and `03.jpg`); adding a free **Pexels API** or **Pixabay API** key ($0 free tier) would broaden visual variety further.
 2. **Clipper Fallback Titles When LLM Is Rate-Limited (Demo 3):** When free Gemini rate-limits during `clipvideo` moment ranking, the clipper falls back to a content-derived keyword title (e.g., *"Those Chips Soon"*), which is readable and avoids *"..."* truncation but less polished than an LLM-written hook title.
-3. **Archival Painting Re-Crops (Demo 1):** Public-domain *Mary Celeste* artwork is finite, so a few non-consecutive scenes still reuse detail crops of approved archival pieces.
+3. **Archival Painting Re-Crops & Lore Portraits (Demo 1):** Commit `33827b3` capped re-crops at 1 per source image (max 2 appearances total) and added a Vision-rejection blacklist across scenes, eliminating 3x reuse and modern interiors. In run `52091231813`, 5 scenes still use single non-consecutive re-crops of 6 unique 19th-century images (with Scene 6 framing harbor sky), and Arthur Conan Doyle's portrait passed Vision as Mary Celeste lore on Scene 3/8.
 4. **16:9 Long-Form Live Render Timing:** `16:9` (`1920x1080`) and durations up to 300s are implemented and unit-tested, but a full 3–5 minute 16:9 live Actions render has not yet been benchmarked end-to-end.
 5. **External Actions Strictly Controlled:** Zero outreach messages sent to third parties, zero YouTube/social uploads performed, zero money spent. Final portfolio MP4s delivered only to the owner's own Telegram chat.
