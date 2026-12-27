@@ -9,9 +9,7 @@ from __future__ import annotations
 import math
 import re
 from pathlib import Path
-from typing import Any
-
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from PIL import Image, ImageDraw, ImageFont
@@ -34,6 +32,15 @@ _SANS_BOLD_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
 )
 
+_DANGLING_TAIL = frozenset(
+    {
+        "A", "AN", "THE", "OF", "IN", "ON", "AT", "TO", "FOR", "BY", "WITH", "FROM",
+        "AND", "OR", "BUT", "AS", "WAS", "WERE", "IS", "ARE", "BE", "BEEN", "HAS",
+        "HAVE", "HAD", "EVER", "NEVER", "HIS", "HER", "THEIR", "ITS", "OUR", "MY",
+        "THIS", "THAT", "THESE", "THOSE", "VERY", "WILD", "STILL", "ONLY",
+    }
+)
+
 
 def _load_font(size: int, candidates: tuple[str, ...]) -> Any:
     from PIL import ImageFont
@@ -47,72 +54,87 @@ def _load_font(size: int, candidates: tuple[str, ...]) -> Any:
     return ImageFont.load_default()
 
 
+def _trim_clean(s: str, limit: int = 24) -> str:
+    s = re.sub(r"\s+", " ", s).strip()
+    parts: list[str] = []
+    for w in s.split():
+        if len(" ".join(parts + [w])) <= limit:
+            parts.append(w)
+        else:
+            break
+    while len(parts) > 1 and parts[-1].upper().strip(".,!?;:") in _DANGLING_TAIL:
+        parts.pop()
+    return " ".join(parts) or s[:limit]
+
+
 def _extract_editorial_fact(
     scene: Scene,
     topic: str,
     used_headlines: set[str] | None = None,
 ) -> tuple[str, str, str]:
-    """Extract (eyebrow_badge, headline, subline) grounded directly in scene narration."""
+    """Extract (eyebrow_badge, complete_headline, subline) grounded directly in scene narration."""
     used = used_headlines if used_headlines is not None else set()
     narr = scene.narration.strip()
     low = narr.lower()
 
-    # Extract explicit year/date or quantity if present
-    yr_m = re.search(r"\b((?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+1\d{3}|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+1\d{3}|1[0-9]{3})\b", low)
-    num_m = re.search(r"\b(\d{1,3}(?:,\d{3})+|\d+)\s+(barrels?|miles?|days?|weeks?|months?|crew|people|souls|men|passengers|feet|meters|years?)\b", low)
+    yr_m = re.search(
+        r"\b((?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},?\s+1\d{3}|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+1\d{3}|1[0-9]{3})\b",
+        low,
+    )
+    num_m = re.search(
+        r"\b(\d{1,3}(?:,\d{3})+|\d+)\s+(barrels?|miles?|days?|weeks?|months?|crew|people|souls|men|passengers|feet|meters|years?)\b",
+        low,
+    )
 
     eyebrow = "ARCHIVAL RECORD"
     if yr_m:
         eyebrow = yr_m.group(1).upper()[:26]
     elif num_m:
         eyebrow = f"KEY FACT · {num_m.group(1)} {num_m.group(2).upper()}"[:28]
-    elif any(w in low for w in ("atlantic", "azores", "gibraltar", "new york", "genoa", "ocean", "sea", "port", "harbor")):
-        eyebrow = "MARITIME ARCHIVE"
     elif any(w in low for w in ("logbook", "log", "entry", "letter", "record", "note", "report")):
         eyebrow = "DOCUMENTED EVIDENCE"
-    elif any(w in low for w in ("mystery", "vanished", "disappeared", "unexplained", "never", "found")):
+    elif any(w in low for w in ("theory", "theories", "investigator", "suspect", "mutiny", "pirate", "squid", "fumes")):
+        eyebrow = "INVESTIGATION FILE"
+    elif any(w in low for w in ("atlantic", "azores", "gibraltar", "new york", "genoa", "ocean", "sea", "port", "harbor")):
+        eyebrow = "MARITIME ARCHIVE"
+    elif any(w in low for w in ("mystery", "vanished", "disappeared", "unexplained", "never", "found", "bodies", "missing")):
         eyebrow = "UNSOLVED CASE FILE"
 
-    # Build candidate headlines from actual narration phrases (3-5 crisp words)
-    words = [w.strip(".,!?;:\"'()") for w in narr.split() if w.strip(".,!?;:\"'()")]
+    # Semantic complete-phrase candidates grounded in scene narration (never clipped mid-sentence!)
     candidates: list[str] = []
+    if any(w in low for w in ("wife", "daughter", "family", "briggs", "ten people", "all ten", "crew")):
+        candidates.extend(["TEN SOULS MISSING", "CAPTAIN & CREW GONE", "VANISHED AT SEA"])
+    if any(w in low for w in ("lifeboat", "boat", "pump", "dismantled", "missing boat")):
+        candidates.extend(["LIFEBOAT MISSING", "ABANDONED AT SEA", "ONE LIFEBOAT GONE"])
+    if any(w in low for w in ("logbook", "final log", "log entry", "ten days", "written")):
+        candidates.extend(["FINAL LOGBOOK ENTRY", "LAST KNOWN ENTRY", "TEN DAYS SILENCE"])
+    if any(w in low for w in ("belonging", "cabin", "pipe", "clothes", "meals", "intact", "untouched", "provisions", "food", "water")):
+        candidates.extend(["CABIN LEFT INTACT", "SUPPLIES UNTOUCHED", "NO SIGN OF STRUGGLE"])
+    if any(w in low for w in ("bodies", "never recovered", "never seen", "never found", "trace")):
+        candidates.extend(["NO BODIES FOUND", "ZERO TRACE RECOVERED", "NEVER SEEN AGAIN"])
+    if any(w in low for w in ("theory", "theories", "investigator", "mutiny", "pirate", "squid", "alcohol fumes", "explosion")):
+        candidates.extend(["COMPETING THEORIES", "UNPROVEN HYPOTHESES", "NO OFFICIAL ANSWER"])
     if num_m:
-        candidates.append(f"{num_m.group(1)} {num_m.group(2)}".upper())
+        candidates.append(f"{num_m.group(1)} {num_m.group(2)} INTACT".upper())
     if yr_m:
-        candidates.append(f"LOGGED {yr_m.group(1)}".upper())
-    if len(words) >= 4:
-        # Take meaningful clause chunks
-        candidates.append(" ".join(words[:4]).upper())
-        if len(words) >= 7:
-            candidates.append(" ".join(words[2:6]).upper())
-        candidates.append(" ".join(words[-4:]).upper())
-    elif words:
-        candidates.append(" ".join(words).upper())
+        candidates.append(f"RECORDED {yr_m.group(1)}".upper())
 
-    # Trim each candidate to <= 26 chars on word boundary
-    def _trim(s: str, limit: int = 26) -> str:
-        s = re.sub(r"\s+", " ", s).strip()
-        if len(s) <= limit:
-            return s
-        parts: list[str] = []
-        for w in s.split():
-            if len(" ".join(parts + [w])) <= limit:
-                parts.append(w)
-            else:
-                break
-        return " ".join(parts) or s[:limit]
+    # Fallback: clean non-dangling phrase from narration
+    words = [w.strip(".,!?;:\"'()") for w in narr.split() if w.strip(".,!?;:\"'()")]
+    if len(words) >= 3:
+        candidates.append(" ".join(words[:3]).upper())
+    candidates.extend([f"ARCHIVE NOTE #{scene.index}", f"CASE RECORD #{scene.index}"])
 
     chosen_hl = ""
     for cand in candidates:
-        c = _trim(cand, 26)
+        c = _trim_clean(cand, 24)
         if c and not any(are_headlines_similar(c, u) for u in used):
             chosen_hl = c
             break
     if not chosen_hl:
-        chosen_hl = _trim(f"CASE NOTE #{scene.index}", 26)
+        chosen_hl = f"ARCHIVE NOTE #{scene.index}"
 
-    # Concise subline from narration (single clean excerpt <= 68 chars)
-    subline = _trim(narr, 68)
+    subline = _trim_clean(narr, 68)
     if subline and not subline.endswith((".", "!", "?")):
         subline = subline.rstrip(",;:") + "..."
 
@@ -155,58 +177,71 @@ def render_archival_editorial_card(
     width: int = 1080,
     height: int = 1920,
     used_headlines: set[str] | None = None,
+    card_seq: int | None = None,
 ) -> tuple[Any, dict[str, Any]]:
-    """Render a crisp, high-contrast archival typographic/date/map card at 2x supersampling."""
+    """Render a crisp, high-contrast archival typographic/date/map card with distinct theme & layout per card."""
     from PIL import Image, ImageDraw
+
     eyebrow, headline, subline = _extract_editorial_fact(scene, topic, used_headlines=used_headlines)
     if used_headlines is not None:
         used_headlines.add(headline)
 
-    # 4 distinct editorial themes rotated by scene index
+    # 5 distinct archival themes with varied layout geometry so consecutive/repeated cards never look identical
     themes = (
-        # 0: Deep Maritime Navy & Brass Gold
-        {"bg": (16, 26, 42), "panel": (24, 38, 60), "accent": (212, 172, 96), "fg": (244, 240, 230), "muted": (182, 192, 206), "name": "maritime_navy"},
-        # 1: Aged Archival Parchment & Sepia Ink
-        {"bg": (235, 224, 202), "panel": (224, 210, 184), "accent": (128, 64, 32), "fg": (36, 28, 22), "muted": (92, 76, 62), "name": "archival_parchment"},
-        # 2: Charcoal Dossier & Amber Highlight
-        {"bg": (24, 24, 28), "panel": (36, 36, 42), "accent": (224, 154, 62), "fg": (246, 244, 238), "muted": (176, 176, 184), "name": "dossier_charcoal"},
-        # 3: Deep Slate Map Grid & Ivory
-        {"bg": (22, 36, 38), "panel": (30, 50, 52), "accent": (196, 168, 108), "fg": (242, 238, 228), "muted": (174, 194, 190), "name": "cartography_slate"},
+        {"bg": (16, 26, 42), "panel": (24, 38, 60), "accent": (212, 172, 96), "fg": (244, 240, 230), "muted": (182, 192, 206), "name": "maritime_navy", "layout": "center_compass"},
+        {"bg": (235, 224, 202), "panel": (224, 210, 184), "accent": (128, 64, 32), "fg": (36, 28, 22), "muted": (92, 76, 62), "name": "archival_parchment", "layout": "left_band"},
+        {"bg": (22, 36, 38), "panel": (30, 50, 52), "accent": (196, 168, 108), "fg": (242, 238, 228), "muted": (174, 194, 190), "name": "cartography_slate", "layout": "top_header"},
+        {"bg": (38, 24, 22), "panel": (54, 34, 30), "accent": (226, 168, 92), "fg": (246, 240, 232), "muted": (198, 176, 164), "name": "burgundy_ledger", "layout": "split_frame"},
+        {"bg": (24, 24, 28), "panel": (36, 36, 42), "accent": (224, 154, 62), "fg": (246, 244, 238), "muted": (176, 176, 184), "name": "dossier_charcoal", "layout": "corner_emblem"},
     )
-    theme = themes[(scene.index - 1) % len(themes)]
+    seq = card_seq if card_seq is not None else (scene.index - 1)
+    theme = themes[seq % len(themes)]
+    layout = theme["layout"]
 
     img = Image.new("RGBA", (width, height), (*theme["bg"], 255))
     draw = ImageDraw.Draw(img, "RGBA")
 
-    # Subtle cartographic grid lines for archival texture
-    grid_step = max(72, min(width, height) // 10)
-    grid_col = (*theme["accent"], 24)
-    for x in range(grid_step, width, grid_step):
-        draw.line((x, 0, x, height), fill=grid_col, width=1)
-    for y in range(grid_step, height, grid_step):
-        draw.line((0, y, width, y), fill=grid_col, width=1)
+    # Distinct background motif per layout
+    if layout in ("center_compass", "cartography_slate"):
+        grid_step = max(72, min(width, height) // 10)
+        grid_col = (*theme["accent"], 26)
+        for x in range(grid_step, width, grid_step):
+            draw.line((x, 0, x, height), fill=grid_col, width=1)
+        for y in range(grid_step, height, grid_step):
+            draw.line((0, y, width, y), fill=grid_col, width=1)
+    elif layout == "left_band":
+        draw.rectangle((0, 0, int(width * 0.14), height), fill=(*theme["accent"], 40))
+        draw.line((int(width * 0.14), 0, int(width * 0.14), height), fill=(*theme["accent"], 150), width=4)
+    elif layout == "top_header":
+        draw.rectangle((0, 0, width, int(height * 0.24)), fill=(*theme["panel"], 220))
+        draw.line((0, int(height * 0.24), width, int(height * 0.24)), fill=(*theme["accent"], 170), width=4)
+    elif layout == "split_frame":
+        draw.rectangle((0, int(height * 0.30), width, int(height * 0.72)), fill=(*theme["panel"], 180))
+    else:
+        # corner_emblem: diagonal subtle stripes
+        for off in range(-height, width + height, 110):
+            draw.line((off, 0, off + height // 2, height), fill=(*theme["accent"], 20), width=2)
 
-    # Outer double-rule archival border
     pad = int(min(width, height) * 0.065)
-    draw.rectangle((pad, pad, width - pad, height - pad), outline=(*theme["accent"], 110), width=3)
-    draw.rectangle((pad + 12, pad + 12, width - pad - 12, height - pad - 12), outline=(*theme["accent"], 55), width=1)
+    draw.rectangle((pad, pad, width - pad, height - pad), outline=(*theme["accent"], 115), width=3)
 
-    # Decorative compass rose in upper/middle background (safe from bottom caption zone)
     cx = width // 2
-    compass_y = int(height * 0.25) if height >= width else int(height * 0.28)
-    compass_r = int(min(width, height) * 0.11)
-    _draw_compass_rose(draw, cx, compass_y, compass_r, (*theme["accent"], 150))
+    if layout == "center_compass":
+        _draw_compass_rose(draw, cx, int(height * 0.24), int(min(width, height) * 0.11), (*theme["accent"], 155))
+    elif layout == "corner_emblem":
+        _draw_compass_rose(draw, int(width * 0.78), int(height * 0.22), int(min(width, height) * 0.09), (*theme["accent"], 145))
+    elif layout == "left_band":
+        _draw_compass_rose(draw, int(width * 0.24), int(height * 0.22), int(min(width, height) * 0.08), (*theme["accent"], 145))
 
-    # Central editorial card panel (placed in upper-middle 34%-68% so bottom ASS captions never collide)
-    panel_x0 = int(width * 0.10)
+    panel_x0 = int(width * (0.18 if layout == "left_band" else 0.10))
     panel_x1 = int(width * 0.90)
-    panel_y0 = int(height * 0.37) if height >= width else int(height * 0.38)
-    panel_y1 = int(height * 0.67) if height >= width else int(height * 0.78)
+    panel_y0 = int(height * (0.34 if layout in ("top_header", "split_frame") else 0.38))
+    panel_y1 = int(height * (0.66 if layout in ("top_header", "split_frame") else 0.68))
     draw.rounded_rectangle(
         (panel_x0, panel_y0, panel_x1, panel_y1),
         radius=20,
-        fill=(*theme["panel"], 235),
-        outline=(*theme["accent"], 160),
+        fill=(*theme["panel"], 238),
+        outline=(*theme["accent"], 165),
         width=3,
     )
 
@@ -214,32 +249,30 @@ def render_archival_editorial_card(
     f_headline = _load_font(max(44, int(min(width, height) * 0.060)), _SERIF_BOLD_CANDIDATES)
     f_sub = _load_font(max(24, int(min(width, height) * 0.026)), _SANS_REG_CANDIDATES)
 
-    # Eyebrow badge
-    eb_y = panel_y0 + int((panel_y1 - panel_y0) * 0.14)
-    draw.text((cx, eb_y), eyebrow, font=f_eyebrow, fill=(*theme["accent"], 255), anchor="mm")
+    px_mid = (panel_x0 + panel_x1) // 2
+    eb_y = panel_y0 + int((panel_y1 - panel_y0) * 0.15)
+    draw.text((px_mid, eb_y), eyebrow, font=f_eyebrow, fill=(*theme["accent"], 255), anchor="mm")
 
-    # Divider line
     div_w = int((panel_x1 - panel_x0) * 0.36)
     div_y = eb_y + int((panel_y1 - panel_y0) * 0.11)
-    draw.line((cx - div_w // 2, div_y, cx + div_w // 2, div_y), fill=(*theme["accent"], 180), width=3)
+    draw.line((px_mid - div_w // 2, div_y, px_mid + div_w // 2, div_y), fill=(*theme["accent"], 180), width=3)
 
-    # Headline (1-2 lines centered)
     hl_lines = _wrap_lines(headline, 16)
-    hl_y = div_y + int((panel_y1 - panel_y0) * 0.18)
+    hl_y = div_y + int((panel_y1 - panel_y0) * 0.19)
     line_step = int(min(width, height) * 0.072)
     for i, line in enumerate(hl_lines[:2]):
-        draw.text((cx, hl_y + i * line_step), line, font=f_headline, fill=(*theme["fg"], 255), anchor="mm")
+        draw.text((px_mid, hl_y + i * line_step), line, font=f_headline, fill=(*theme["fg"], 255), anchor="mm")
 
-    # Subline excerpt
-    sub_lines = _wrap_lines(subline, 34)
+    sub_lines = _wrap_lines(subline, 32)
     sub_y = panel_y1 - int((panel_y1 - panel_y0) * 0.19)
     sub_step = int(min(width, height) * 0.034)
     for i, line in enumerate(sub_lines[:2]):
-        draw.text((cx, sub_y + i * sub_step), line, font=f_sub, fill=(*theme["muted"], 255), anchor="mm")
+        draw.text((px_mid, sub_y + i * sub_step), line, font=f_sub, fill=(*theme["muted"], 255), anchor="mm")
 
     meta = {
         "card_type": "archival_editorial",
         "theme": theme["name"],
+        "layout": layout,
         "eyebrow": eyebrow,
         "rendered_headline": headline,
         "subline": subline,

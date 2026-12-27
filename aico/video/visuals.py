@@ -1010,9 +1010,9 @@ def _verify_candidate_semantically(
         elif cand.source in ("wikipedia", "commons_category") and meta_score >= 48:
             # Curated archival image from the exact subject's Wikipedia article / Commons category
             final_rel = min(84, max(72, meta_score + 18))
-        elif meta_score < 74:
-            # Vision was unavailable (e.g. quota/offline) — refuse loose metadata matches!
-            log.info("Scene %d rejected unverified candidate '%s' (meta_score=%d < 74)", scene.index, cand.title[:50], meta_score)
+        elif meta_score < 84:
+            # Vision was unavailable (e.g. 429 quota/offline) — strictly refuse unverified loose metadata matches!
+            log.info("Scene %d rejected unverified candidate '%s' (meta_score=%d < 84)", scene.index, cand.title[:50], meta_score)
             return False, {}
 
     # Post-vision subject attribution check (catches e.g. Arthur Conan Doyle portrait even if Vision scored it >= 62)
@@ -1080,6 +1080,7 @@ def acquire_scene_visuals(
     used_dhashes: list[int] = []
     used_fingerprints: list[ImageFingerprint] = []
     used_editorial_headlines: set[str] = set()
+    editorial_card_seq = 0
     vision_cache: dict[str, Any] = {}
     vision_rejected_keys: set[str] = set()
     state: dict[str, Any] = {"pollinations_blocked": False}
@@ -1423,7 +1424,9 @@ def acquire_scene_visuals(
                     width=width,
                     height=height,
                     used_headlines=used_editorial_headlines,
+                    card_seq=editorial_card_seq,
                 )
+                editorial_card_seq += 1
                 fp_ed = compute_image_fingerprint(final_img, with_orb=False)
                 dhash = fp_ed.dhash
                 used_dhashes.append(dhash)
