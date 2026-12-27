@@ -313,7 +313,7 @@ def render_finance_chart_scene(
 ) -> tuple[Image.Image, dict[str, Any]]:
     """Line or bar chart of the derived yearly balances, demo6 style, kept above the caption band."""
     name = f"S{scene.index}"
-    _bgs = [(11, 17, 30), (14, 40, 34), (42, 22, 48), (70, 28, 22), (52, 34, 16), (12, 44, 48)]
+    _bgs = [(11, 17, 30), (14, 40, 34), (42, 22, 48), (70, 28, 22), (64, 22, 40), (12, 44, 48)]
     im = Image.new("RGB", (width, height), _bgs[(scene.index - 1) % len(_bgs)])
     d = ImageDraw.Draw(im)
     d.rectangle([0, 0, width, 12], fill=EMERALD)

@@ -357,6 +357,30 @@ def _repair_dangling_chunks(
     return out
 
 
+def _merge_list_items(chunks: list[list[WordTiming]], cuts: list[float], *, max_chunk_chars: int) -> list[list[WordTiming]]:
+    """Join short comma-separated list items ("his wife," + "his daughter,") into one caption."""
+    def scene_of(w: WordTiming) -> int:
+        mid = (w.start + min(w.end, w.start + 0.6)) / 2.0
+        return sum(1 for c in cuts if mid >= c)
+
+    out = [list(c) for c in chunks]
+    i = 0
+    while i < len(out) - 1:
+        a, b = out[i], out[i + 1]
+        if (
+            a[-1].word.endswith(",")
+            and len(a) <= 3
+            and len(b) <= 3
+            and scene_of(a[-1]) == scene_of(b[0])
+            and len(" ".join(w.word for w in a + b)) <= max_chunk_chars + 12
+        ):
+            out[i] = a + b
+            del out[i + 1]
+            continue
+        i += 1
+    return out
+
+
 def _merge_orphan_chunks(
     chunks: list[list[WordTiming]],
     cuts: list[float],
@@ -408,6 +432,127 @@ def _merge_orphan_chunks(
             if changed:
                 break
     return out
+
+
+_NUMBER_WORDS = frozenset({
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+    "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    "hundred", "thousand", "million", "billion", "half",
+})
+_PHRASE_STARTERS = frozenset({
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "by", "with", "from", "into",
+    "onto", "over", "under", "through", "and", "or", "but", "nor", "so", "as", "that",
+    "which", "who", "not", "than",
+})
+_MODIFIERS = frozenset({
+    "sharpened", "industrial", "dummy", "green", "own", "freshly", "slow", "busy", "last",
+    "original", "many", "second", "first", "new", "old", "whole", "entire", "very", "more",
+    "most", "much", "few", "several", "every", "each", "no", "all", "some", "any", "other",
+    "same", "only", "just", "still", "never", "also",
+})
+
+
+def _clean(word: str) -> str:
+    return re.sub(r"[^a-z0-9']", "", (word or "").lower())
+
+
+def _bad_end(word: str, nxt: str | None) -> bool:
+    """True if a caption should not end on this word (function word, number word, modifier)."""
+    if word.endswith((".", "!", "?", ";", ":", ",")):
+        return False
+    c = _clean(word)
+    if c in _DANGLING_END_WORDS or c in _NUMBER_WORDS or c in _MODIFIERS or c.isdigit():
+        return True
+    if c in {"not", "just", "very", "you", "they", "we", "he", "she", "it", "i"}:
+        return True
+    return False
+
+
+def _phrase_chunks(
+    words: list[WordTiming],
+    *,
+    max_chunk_chars: int,
+    max_words: int = 5,
+) -> list[list[WordTiming]]:
+    """Split a scene's words into 2-4 word phrase units that end on a content word.
+
+    Dynamic programming over break points: penalises ending on function words,
+    number words and modifiers, favours breaks before phrase starters (prepositions,
+    conjunctions, articles) and after punctuation."""
+    n = len(words)
+    if n == 0:
+        return []
+    limit = max_chunk_chars + 16
+    INF = float("inf")
+    best = [INF] * (n + 1)
+    prev = [-1] * (n + 1)
+    best[0] = 0.0
+    for i in range(n):
+        if best[i] == INF:
+            continue
+        for L in range(1, min(max_words + 1, n - i) + 1):
+            j = i + L
+            seg = words[i:j]
+            chars = len(" ".join(w.word for w in seg))
+            if chars > limit and L > 1:
+                break
+            last = seg[-1].word
+            nxt = words[j].word if j < n else None
+            cost = 0.0
+            if L == 1:
+                cost += 0.6 if last.endswith((".", "!", "?")) else 3.0
+            elif L == 2:
+                cost += 0.2
+            elif L == 3:
+                cost += 0.0
+            elif L == 4:
+                cost += 0.3
+            else:
+                cost += 1.2
+            if j < n:
+                if _bad_end(last, nxt):
+                    cost += 12.0
+                lc, nc0 = _clean(last), _clean(nxt)
+                if (lc in _NUMBER_WORDS or lc.isdigit()) and (nc0 in _NUMBER_WORDS or nc0.isdigit()):
+                    cost += 20.0
+                if (lc in _NUMBER_WORDS or lc.isdigit()) and nc0 in {
+                    "dollars", "dollar", "percent", "years", "year", "hours", "days", "cents", "people", "prisoners",
+                }:
+                    cost += 20.0
+                # Titles stay with the name that follows ("But Captain Benjamin Briggs").
+                if lc in {"captain", "mr", "mrs", "dr", "president", "general", "sir"}:
+                    cost += 12.0
+                if nc0 in {"it", "them", "him", "her", "us", "me"}:
+                    cost += 4.0
+                # Keep names together ("Mary Celeste") and dates together ("June 1962").
+                if last[:1].isupper() and nxt[:1].isupper() and i + L > 0 and not last.endswith((",", ".")):
+                    cost += 6.0
+                if nc0.isdigit() or (nxt[:1].isdigit()):
+                    cost += 10.0
+                # A chunk should not start with a bare number word split from its phrase.
+                if nc0 in _NUMBER_WORDS and lc not in _PHRASE_STARTERS:
+                    cost += 3.0
+                if last.endswith((".", "!", "?", ";", ":", ",")):
+                    cost -= 3.0
+                nc = _clean(nxt)
+                if nc in _PHRASE_STARTERS and not _bad_end(last, nxt):
+                    cost -= 1.5
+                # keep a leading conjunction/article with its phrase: penalise starting a chunk with content after splitting
+                if _clean(seg[0].word) in {"and", "but", "or"} and L == 1:
+                    cost += 4.0
+            if best[i] + cost < best[j]:
+                best[j] = best[i] + cost
+                prev[j] = i
+    out: list[list[WordTiming]] = []
+    j = n
+    while j > 0:
+        i = prev[j]
+        if i < 0:
+            i = j - 1
+        out.append(list(words[i:j]))
+        j = i
+    return out[::-1]
 
 
 def _group_words_into_safe_chunks(
@@ -917,10 +1062,22 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             words_per_chunk=words_per_chunk,
             max_chunk_chars=max_chunk_chars,
         )
+    # Phrase pass: rebuild each scene's chunks as 2-4 word units ending on a content word.
+    rebuilt: list[list[WordTiming]] = []
+    scene_groups: list[list[WordTiming]] = []
+    for ch in chunks:
+        if scene_groups and _scene_of(scene_groups[-1][-1]) == _scene_of(ch[0]) and not scene_groups[-1][-1].word.endswith((".", "!", "?")):
+            scene_groups[-1].extend(ch)
+        else:
+            scene_groups.append(list(ch))
+    for grp in scene_groups:
+        rebuilt.extend(_phrase_chunks(grp, max_chunk_chars=max_chunk_chars))
+    chunks = rebuilt
     chunks = _merge_orphan_chunks(chunks, cuts, max_chunk_chars=max_chunk_chars)
     chunks = _repair_name_list_chunks(chunks, max_chunk_chars=max_chunk_chars)
     chunks = _repair_dangling_chunks(chunks, cuts, max_chunk_chars=max_chunk_chars)
     chunks = _merge_orphan_chunks(chunks, cuts, max_chunk_chars=max_chunk_chars)
+    chunks = _merge_list_items(chunks, cuts, max_chunk_chars=max_chunk_chars)
 
     def _limit_end(seg_start: float, seg_end: float) -> float:
         # Never hold one caption event longer than 2.4s, and never across a scene cut.
