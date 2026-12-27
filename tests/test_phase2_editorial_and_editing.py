@@ -4,13 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from aico.video.brand_graphics import (
-    _extract_benefit_pills,
-    _extract_scene_headline,
-    extract_brand_profile,
-    render_brand_scene,
-)
-from aico.video.editorial_cards import render_archival_editorial_card
+import pytest
+
 from aico.video.grammar import (
     audit_editorial_language,
     check_headline_grammar,
@@ -20,16 +15,14 @@ from aico.video.grammar import (
 )
 from aico.video.models import Scene
 from aico.video.qc import _run_creative_qc
-from aico.video.semantic import check_subject_attribution
+from aico.video.semantic import check_era_and_artifacts, check_subject_attribution, detect_story_era
 
 
 def test_grammar_catches_exact_bad_strings():
-    # Exact bad headlines from owner frame review
     for bad in ("YET THE VESSEL", "INSIDE THE CARGO", "WHAT ACTUALLY HAPPENED", "ADD SPLASH OAT"):
         errs = check_headline_grammar(bad)
         assert errs, f"Expected grammar checker to flag '{bad}'"
 
-    # Valid complete headlines pass cleanly
     for good in (
         "1,701 BARRELS OF ALCOHOL",
         "LAST LOG ENTRY: NOV 25, 1872",
@@ -39,7 +32,6 @@ def test_grammar_catches_exact_bad_strings():
     ):
         assert check_headline_grammar(good) == [], f"Unexpected error on valid headline '{good}'"
 
-    # Exact bad caption / narration article error
     art_errs = find_article_errors("A ULTRA POTENT COLD")
     assert art_errs, "Expected article error for 'A ULTRA POTENT COLD'"
     assert fix_indefinite_articles("Crafted into a ultra potent cold brew") == "Crafted into an ultra potent cold brew"
@@ -49,6 +41,9 @@ def test_grammar_catches_exact_bad_strings():
 
 
 def test_editorial_cards_never_emit_fragments_and_support_all_aspects():
+    pytest.importorskip("PIL")
+    from aico.video.editorial_cards import render_archival_editorial_card
+
     scenes = [
         Scene(3, "Inside the cargo hold sat 1,701 barrels of industrial alcohol.", "cargo barrels", ["barrels"]),
         Scene(6, "The captain's logbook showed the last entry was made ten days prior.", "logbook", ["logbook"]),
@@ -75,6 +70,10 @@ def test_editorial_cards_never_emit_fragments_and_support_all_aspects():
 
 
 def test_brand_graphics_fixes_add_splash_oat_and_dedupes_checklist_pills():
+    pytest.importorskip("numpy")
+    pytest.importorskip("PIL")
+    from aico.video.brand_graphics import _extract_benefit_pills, extract_brand_profile, render_brand_scene
+
     s7 = Scene(7, "Add a splash of oat milk and watch it swirl into a creamy masterpiece.", "oat milk coffee", ["oat milk"])
     s11 = Scene(11, "No jittery spikes, and absolutely zero painful afternoon energy crash.", "coffee energy", ["energy"])
     profile = extract_brand_profile("Apex Coffee Roasters cold brew promo", [s7, s11])
@@ -86,21 +85,19 @@ def test_brand_graphics_fixes_add_splash_oat_and_dedupes_checklist_pills():
     assert check_headline_grammar(meta7["rendered_headline"]) == []
     assert img7.size == (1080, 1920)
 
-    # Force two benefits cards to ensure checklist pills never repeat across cards or match own headline
     pills_a = _extract_benefit_pills(s7, profile, used_pills=used_pills, headline="SILKY OAT MILK SWIRL")
     pills_b = _extract_benefit_pills(s11, profile, used_pills=used_pills, headline="ZERO HARSH CRASH")
     assert len(pills_a) == 3 and len(pills_b) == 3
     assert set(pills_a).isdisjoint(set(pills_b)), f"Repeated checklist pills: {set(pills_a) & set(pills_b)}"
     assert "ZERO HARSH CRASH" not in pills_b
 
-    # Verify 1:1 and 16:9 brand renders work cleanly
     img_sq, _ = render_brand_scene(s7, profile, width=1080, height=1080, used_headlines=set(), used_pills=set())
     img_wide, _ = render_brand_scene(s11, profile, width=1920, height=1080, used_headlines=set(), used_pills=set())
     assert img_sq.size == (1080, 1080)
     assert img_wide.size == (1920, 1080)
 
 
-def test_vessel_type_guard_rejects_late_clipper_for_mary_celeste():
+def test_vessel_type_and_historical_anachronism_guards():
     s11 = Scene(11, "Modern science still cannot explain why experienced sailors fled the ship.", "1870s brigantine", ["brigantine"])
     ok_clipper, flags = check_subject_attribution(
         s11,
@@ -119,9 +116,14 @@ def test_vessel_type_guard_rejects_late_clipper_for_mary_celeste():
     )
     assert ok_brig, f"Unexpected rejection: {flags_ok}"
 
+    era = detect_story_era("In 1872, the brigantine Mary Celeste was found adrift in the Atlantic.")
+    ok_liner, f_liner = check_era_and_artifacts(era, "File:Ssus-cc-dining-saloon.jpg SS United States dining saloon")
+    assert not ok_liner and f_liner
+    ok_flickr, f_flickr = check_era_and_artifacts(era, "File:A Lonely Ship Sailing In The Aegean Sea (45409937744).jpg")
+    assert not ok_flickr and f_flickr
+
 
 def test_qc_fails_repeated_checklist_and_article_error_and_slideshow_ratio(tmp_path: Path):
-    # 1. Repeated checklist phrase + article error + bad headline in promo
     s_bad1 = Scene(
         1,
         "Crafted into a ultra potent cold brew concentrate.",
@@ -166,7 +168,6 @@ def test_qc_fails_repeated_checklist_and_article_error_and_slideshow_ratio(tmp_p
     assert lang["duplicate_checklist_phrases"] >= 2
     assert lang["hype_issues"]
 
-    # 2. Documentary slideshow cap: 5/12 archival_editorial cards (41.7%) must fail creative QC
     doc_scenes = []
     for i in range(1, 13):
         is_card = i in (3, 6, 8, 10, 12)

@@ -1565,6 +1565,10 @@ def acquire_scene_visuals(
             if img is None and source in ("auto", "wikimedia") and wiki_pool:
                 img, credit, audit = _pick_from_pool(wiki_pool, scene, 3.0, client, top_k=5)
 
+            # Tier 4b: Curated era-contextual archival pool (Commons categories + Library of Congress PD)
+            if img is None and source in ("auto", "wikimedia") and era.is_historical and archival_pool:
+                img, credit, audit = _pick_from_pool(archival_pool, scene, 1.8, client, top_k=5)
+
             # Tier 5: Topic-anchored Wikimedia Commons retry (preferring period paintings/engravings for historical topics)
             if img is None and source in ("auto", "wikimedia") and clean_topic:
                 time.sleep(0.5)

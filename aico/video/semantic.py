@@ -321,6 +321,19 @@ def check_era_and_artifacts(era: EraContext, candidate_text: str) -> tuple[bool,
         # Check for explicit modern naval hull numbers like DDG-51, USS ... 2005, HMS ... 1998
         if re.search(r"\b(ddg|cvn|ffg|lhd|ssn)-?\d+\b", low):
             flags.append("anachronism:modern_hull_number")
+        # Reject 20th/21st-century ocean liners, tourist ferries, motorboats, and museum display exhibits in pre-1920 stories
+        for mod_term in (
+            "ss united states", "ssus-", "ocean liner", "cruise ship", "dining saloon",
+            "ferry", "motorboat", "tour boat", "excursion boat", "speedboat",
+            "museum exhibit", "display case", "exhibition", "museum display",
+        ):
+            if mod_term in low:
+                flags.append(f"anachronism:{mod_term}")
+                break
+        # Reject modern Flickr digital camera uploads (8-12 digit Flickr ID in filename) unless clearly period art/map
+        if re.search(r"\(\d{8,12}\)\.(?:jpg|jpeg|png)", low):
+            if not any(art_w in low for art_w in ("painting", "engraving", "lithograph", "watercolor", "map", "chart", "manuscript", "19th century")):
+                flags.append("anachronism:modern_flickr_photo")
     return len(flags) == 0, flags
 
 
@@ -599,7 +612,7 @@ def inspect_image_with_gemini_vision(
         + "For example, REJECT a portrait of Arthur Conan Doyle when narrating about the Mary Celeste crew, captain, or voyage (unless the narration explicitly mentions Arthur Conan Doyle). "
         + "Verify names, places, events, vessel types, and dates carefully. For 1870s brigantine stories like Mary Celeste, REJECT modern tall-ship festival photographs, steel-hulled ships, or late-era 3/4-masted full-rigged clippers with modern ensigns. Also REJECT tight crops showing mostly plain sky, blank wall, or empty background. "
         + "REJECT images (relevance < 50 or era_match=false) that depict unrelated subjects, wrong historical era "
-        "(e.g. modern people on a beach/pier, modern warships, satellite photos, modern cars/buildings in a "
+        "(e.g. modern people on a beach/pier, modern motorboats or tourist ferries, 20th-century ocean liner dining rooms, museum display cases with printed wall plaques/text, modern warships, satellite photos, modern cars/buildings in a "
         "pre-1950 story), overgrown forest ruins for an ocean ship, broken museum vases, decorative boxes/souvenirs, "
         "stamps, text screenshots, diagrams, or watermarks.\n"
         "Return ONLY valid JSON with keys:\n"
