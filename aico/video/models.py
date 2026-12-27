@@ -13,7 +13,7 @@ VALID_VOICES = (
     "en_GB-alba-medium",
 )
 VALID_CAPTION_STYLES = ("karaoke", "bold", "minimal")
-VALID_VISUAL_SOURCES = ("auto", "openverse", "wikimedia", "pollinations", "procedural")
+VALID_VISUAL_SOURCES = ("auto", "brand", "openverse", "wikimedia", "pollinations", "procedural")
 ASPECT_PRESETS: dict[str, tuple[int, int]] = {
     "9:16": (1080, 1920),
     "16:9": (1920, 1080),

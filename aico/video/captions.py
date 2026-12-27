@@ -101,6 +101,78 @@ def _ass_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
+def _group_words_into_safe_chunks(
+    words: list[WordTiming],
+    *,
+    words_per_chunk: int,
+    max_chunk_chars: int,
+) -> list[list[WordTiming]]:
+    """Group words into readable chunks that never overflow horizontal frame margins."""
+    chunks: list[list[WordTiming]] = []
+    cur: list[WordTiming] = []
+    cur_chars = 0
+    for wt in words:
+        wlen = len(wt.word.strip())
+        projected = cur_chars + (1 if cur else 0) + wlen
+        if cur and (len(cur) >= words_per_chunk or projected > max_chunk_chars):
+            chunks.append(cur)
+            cur = []
+            cur_chars = 0
+        cur.append(wt)
+        cur_chars += (1 if len(cur) > 1 else 0) + wlen
+        ends_sentence = wt.word.endswith((".", "!", "?", ";"))
+        if len(cur) >= words_per_chunk or ends_sentence or cur_chars >= max_chunk_chars:
+            chunks.append(cur)
+            cur = []
+            cur_chars = 0
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _wrap_chunk_lines(
+    words_upper: list[str],
+    *,
+    max_line_chars: int,
+) -> list[list[int]]:
+    """Partition word indices of a chunk into 1 or 2 balanced lines within max_line_chars."""
+    joined = " ".join(words_upper)
+    if len(joined) <= max_line_chars or len(words_upper) <= 1:
+        return [list(range(len(words_upper)))]
+    # Find balanced split point into 2 lines
+    best_split = 1
+    best_max = 999
+    for split in range(1, len(words_upper)):
+        l1 = len(" ".join(words_upper[:split]))
+        l2 = len(" ".join(words_upper[split:]))
+        mx = max(l1, l2)
+        if mx < best_max:
+            best_max = mx
+            best_split = split
+    return [list(range(0, best_split)), list(range(best_split, len(words_upper)))]
+
+
+def _compute_safe_font_size(
+    words_upper: list[str],
+    lines: list[list[int]],
+    *,
+    base_font_size: int,
+    safe_width_px: int,
+    active_scale: float = 1.06,
+) -> int:
+    """Auto-shrink font size if any rendered line would exceed safe_width_px."""
+    max_line_len = max(
+        (len(" ".join(words_upper[i] for i in line)) for line in lines if line),
+        default=1,
+    )
+    # Bold uppercase sans-serif averages ~0.64 * font_size px per character (+ outline/active pop)
+    estimated_px = max_line_len * base_font_size * 0.66 * active_scale
+    if estimated_px <= safe_width_px:
+        return base_font_size
+    shrunk = int(base_font_size * (safe_width_px / max(1.0, estimated_px)))
+    return max(38, min(base_font_size, shrunk))
+
+
 def build_ass_subtitles(
     words: list[WordTiming],
     output_path: Path,
@@ -111,46 +183,57 @@ def build_ass_subtitles(
     height: int = 1920,
     words_per_chunk: int = 3,
 ) -> Path:
-    """Write a broadcast-grade 1080x1920 ASS subtitle file with active-word highlighting."""
+    """Write a broadcast-grade ASS subtitle file with active-word highlighting and safe width wrapping."""
     font = discover_bold_font()
     # ASS colors are &HAABBGGRR: Gold/Amber highlight = &H004FD5FF, White = &H00FFFFFF, Black outline = &H00000000
     if width > height:
         # 16:9 landscape (YouTube long-form / documentary)
-        font_size = 58 if style != "minimal" else 48
+        font_size = 56 if style != "minimal" else 46
         outline = 4 if style != "minimal" else 3
+        margin_lr = 110
         margin_v = 95
-        title_font = 48
+        title_font = 46
         title_margin_v = 64
         title_wrap = 34
         words_per_chunk = max(words_per_chunk, 5)
+        max_chunk_chars = 36
+        max_line_chars = 30
     elif width == height:
         # 1:1 square
-        font_size = 64 if style != "minimal" else 52
+        font_size = 60 if style != "minimal" else 50
         outline = 5 if style != "minimal" else 3
+        margin_lr = 85
         margin_v = 130
-        title_font = 48
+        title_font = 46
         title_margin_v = 80
-        title_wrap = 24
+        title_wrap = 22
+        max_chunk_chars = 24
+        max_line_chars = 18
     else:
-        # 9:16 vertical (Shorts / Reels / TikTok)
-        font_size = 76 if style != "minimal" else 60
-        outline = 6 if style != "minimal" else 4
-        margin_v = 360  # Cleanly above YouTube Shorts / Reels bottom controls
-        title_font = 54
-        title_margin_v = 150
-        title_wrap = 20
+        # 9:16 vertical (Shorts / Reels / TikTok) — 1080px wide with 90px L/R margins => 900px safe zone
+        font_size = 64 if style != "minimal" else 54
+        outline = 5 if style != "minimal" else 4
+        margin_lr = 90
+        margin_v = 350  # Cleanly above YouTube Shorts / Reels bottom controls
+        title_font = 50
+        title_margin_v = 145
+        title_wrap = 19
+        max_chunk_chars = 22
+        max_line_chars = 16
+
+    safe_width_px = max(320, width - 2 * margin_lr)
 
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
 PlayResY: {height}
-WrapStyle: 2
+WrapStyle: 0
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Caption,{font},{font_size},&H00FFFFFF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,{outline},3,2,70,70,{margin_v},1
-Style: TitleCard,{font},{title_font},&H004FD5FF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,1,0,1,5,3,8,80,80,{title_margin_v},1
+Style: Caption,{font},{font_size},&H00FFFFFF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,{outline},3,2,{margin_lr},{margin_lr},{margin_v},1
+Style: TitleCard,{font},{title_font},&H004FD5FF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,1,0,1,5,3,8,{margin_lr},{margin_lr},{title_margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -164,43 +247,51 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f"Dialogue: 1,0:00:00.10,0:00:02.60,TitleCard,,0,0,0,,{{\\fad(200,400)}}{clean_title}"
         )
 
-    # Group words into crisp 3-word chunks for fast vertical readability
-    chunks: list[list[WordTiming]] = []
-    cur: list[WordTiming] = []
-    for wt in words:
-        cur.append(wt)
-        ends_sentence = wt.word.endswith((".", "!", "?", ";"))
-        if len(cur) >= words_per_chunk or ends_sentence:
-            chunks.append(cur)
-            cur = []
-    if cur:
-        chunks.append(cur)
+    chunks = _group_words_into_safe_chunks(
+        words,
+        words_per_chunk=words_per_chunk,
+        max_chunk_chars=max_chunk_chars,
+    )
 
     for chunk in chunks:
+        words_upper = [_ass_escape(w.word.upper()) for w in chunk]
+        line_groups = _wrap_chunk_lines(words_upper, max_line_chars=max_line_chars)
+        eff_fs = _compute_safe_font_size(
+            words_upper,
+            line_groups,
+            base_font_size=font_size,
+            safe_width_px=safe_width_px,
+            active_scale=1.06 if style == "karaoke" else 1.0,
+        )
+        fs_prefix = f"{{\\fs{eff_fs}}}" if eff_fs < font_size else ""
+
         if style == "karaoke":
-            # Emit one dialogue line per active word so the active word pops in bright gold + slight scale
             for active_idx, active_w in enumerate(chunk):
                 seg_start = active_w.start
                 seg_end = chunk[active_idx + 1].start if active_idx + 1 < len(chunk) else active_w.end
                 if seg_end <= seg_start + 0.02:
                     seg_end = seg_start + 0.08
-                parts: list[str] = []
-                for j, w in enumerate(chunk):
-                    txt = _ass_escape(w.word.upper())
-                    if j == active_idx:
-                        parts.append(f"{{\\c&H004FD5FF&\\fscx108\\fscy108}}{txt}{{\\c&H00FFFFFF&\\fscx100\\fscy100}}")
-                    else:
-                        parts.append(txt)
-                line = " ".join(parts)
+                rendered_lines: list[str] = []
+                for grp in line_groups:
+                    parts: list[str] = []
+                    for j in grp:
+                        txt = words_upper[j]
+                        if j == active_idx:
+                            parts.append(f"{{\\c&H004FD5FF&\\fscx106\\fscy106}}{txt}{{\\c&H00FFFFFF&\\fscx100\\fscy100}}")
+                        else:
+                            parts.append(txt)
+                    rendered_lines.append(" ".join(parts))
+                line_text = fs_prefix + r"\N".join(rendered_lines)
                 events.append(
-                    f"Dialogue: 0,{_ass_time(seg_start)},{_ass_time(seg_end)},Caption,,0,0,0,,{line}"
+                    f"Dialogue: 0,{_ass_time(seg_start)},{_ass_time(seg_end)},Caption,,0,0,0,,{line_text}"
                 )
         else:
             seg_start = chunk[0].start
             seg_end = max(seg_start + 0.12, chunk[-1].end)
-            line = " ".join(_ass_escape(w.word.upper()) for w in chunk)
+            rendered_lines = [" ".join(words_upper[j] for j in grp) for grp in line_groups]
+            line_text = fs_prefix + r"\N".join(rendered_lines)
             events.append(
-                f"Dialogue: 0,{_ass_time(seg_start)},{_ass_time(seg_end)},Caption,,0,0,0,,{line}"
+                f"Dialogue: 0,{_ass_time(seg_start)},{_ass_time(seg_end)},Caption,,0,0,0,,{line_text}"
             )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)

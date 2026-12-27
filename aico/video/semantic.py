@@ -103,6 +103,12 @@ _MODERN_ANACHRONISM_TERMS = (
     "tourist",
     "selfie",
     "plastic",
+    "lifeguard",
+    "bikini",
+    "sunglasses",
+    "marina",
+    "modern harbor",
+    "overgrown ruin",
 )
 
 # Non-story decorative/artifact objects that frequently pollute stock searches
@@ -237,6 +243,27 @@ def is_perceptual_duplicate(
         return False, 64
     best = min(hamming_distance(dhash, h) for h in existing_hashes)
     return best <= max_distance, best
+
+
+def normalize_source_key(title: str = "", url: str = "") -> str:
+    """Normalize a Wikimedia/Openverse file title or URL into a canonical asset key for duplicate detection."""
+    raw = (title or "").strip()
+    if not raw and url:
+        raw = url.split("?")[0].rstrip("/").split("/")[-1]
+    low = raw.lower()
+    low = re.sub(r"^file:", "", low)
+    low = re.sub(r"\.(?:jpe?g|png|webp|gif|tif|tiff)$", "", low)
+    low = re.sub(r"^\d+px-", "", low)
+    low = re.sub(r"\((?:cropped|crop|detail|edit|edited|restored|version\s*\d*|\d+)\)", "", low)
+    low = re.sub(r"[_\-\s]+", " ", low).strip()
+    if low:
+        return low
+    if url:
+        return url.split("?")[0].lower().strip()
+    return ""
+
+
+_LAST_VISION_TS: float = 0.0
 
 
 def detect_story_era(text: str) -> EraContext:
@@ -393,9 +420,15 @@ def inspect_image_with_gemini_vision(
         f"Story era/setting: {era_label}\n"
         f"Scene narration: {scene_narration}\n"
         f"Desired visual: {visual_prompt}\n\n"
-        "Inspect the attached image honestly. Reject images that are unrelated to the scene, "
-        "wrong historical era (e.g. modern warships, satellite photos, modern cars in a historical story), "
-        "decorative boxes/souvenirs/stamps/text screenshots/diagrams/watermarks, or off-topic indoor clutter.\n"
+        "Note: The image will be center-cropped to the video aspect ratio during rendering, so do NOT reject "
+        "good photos or period paintings solely because the source image is landscape or square.\n"
+        "For historical documentaries, authentic period paintings, engravings, portraits of relevant figures, "
+        "sailing ships, cabins, harbors, letters, and archival artifacts that fit the topic and era SHOULD "
+        "score 70-95 even if the exact camera angle differs from the desired visual.\n"
+        "REJECT images (relevance < 50 or era_match=false) that depict unrelated subjects, wrong historical era "
+        "(e.g. modern people on a beach/pier, modern warships, satellite photos, modern cars/buildings in a "
+        "pre-1950 story), overgrown forest ruins for an ocean ship, broken museum vases, decorative boxes/souvenirs, "
+        "stamps, text screenshots, diagrams, or watermarks.\n"
         "Return ONLY valid JSON with keys:\n"
         '{"relevance_score": <int 0-100>, "era_match": <bool>, "visual_cleanliness": <int 0-100>, '
         '"what_is_depicted": "<short 8-15 word description>", "reject_reason": "<empty if good, else reason>"}'
@@ -414,12 +447,20 @@ def inspect_image_with_gemini_vision(
         "generationConfig": {"temperature": 0.1},
     }
 
+    global _LAST_VISION_TS
     try:
+        elapsed = time.monotonic() - _LAST_VISION_TS
+        if elapsed < 1.25:
+            time.sleep(1.25 - elapsed)
+        _LAST_VISION_TS = time.monotonic()
         with httpx.Client(timeout=timeout) as client:
             resp = client.post(url, params={"key": key}, json=payload)
             if resp.status_code == 429:
-                log.info("Gemini Vision 429 rate-limit; backing off 3.5s and retrying once")
-                time.sleep(3.5)
+                retry_hdr = float(resp.headers.get("Retry-After", "5.0") or "5.0")
+                wait_s = min(10.0, max(4.0, retry_hdr))
+                log.info("Gemini Vision 429 rate-limit; backing off %.1fs and retrying once", wait_s)
+                time.sleep(wait_s)
+                _LAST_VISION_TS = time.monotonic()
                 resp = client.post(url, params={"key": key}, json=payload)
             if resp.status_code != 200:
                 log.warning("Gemini Vision HTTP %s; falling back to strict local semantic gate", resp.status_code)
@@ -583,6 +624,8 @@ def write_credits_manifest(
             "vision_verified": bool(audit.get("vision_verified", False)),
             "depicted": audit.get("depicted", ""),
             "dhash": audit.get("dhash", ""),
+            "source_key": audit.get("source_key", ""),
+            "is_recrop": bool(audit.get("is_recrop", False)),
             "is_fallback": bool(audit.get("is_fallback", False)),
         }
         entries.append(entry)

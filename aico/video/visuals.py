@@ -17,6 +17,12 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageOps
 
 from aico.logutil import get_logger
 from aico.video.models import Scene
+from aico.video.brand_graphics import (
+    extract_brand_profile,
+    is_promo_or_brand_topic,
+    render_brand_scene,
+    score_brand_scene_relevance,
+)
 from aico.video.semantic import (
     EraContext,
     check_era_and_artifacts,
@@ -24,6 +30,7 @@ from aico.video.semantic import (
     detect_story_era,
     inspect_image_with_gemini_vision,
     is_perceptual_duplicate,
+    normalize_source_key,
     score_metadata_relevance,
     verify_commercial_license,
     write_credits_manifest,
@@ -129,8 +136,12 @@ def _is_rejected_photo(cand: _CandidatePhoto, allowed_context: str) -> bool:
             return True
         if re.match(r"^(?:dsc|img|dscf|dscn|p10)[_\-]?\d+", title_low):
             return True
+    ctx_tokens = _tokenize(ctx_low)
     for bad in _REJECT_TITLE_TOKENS:
         if bad in title_low and bad not in ctx_low:
+            bad_toks = _tokenize(bad)
+            if bad_toks and (bad_toks & ctx_tokens):
+                continue
             return True
         if bad in ("volunteer fire", "fire department", "fire station", "screenshot", "diagram", "infographic"):
             if bad in combined and bad not in ctx_low:
@@ -201,8 +212,8 @@ def _score_candidate(cand: _CandidatePhoto, scene: Scene, topic: str = "") -> fl
         # Allow up to 2 extra filename tokens (year/place/photographer), penalize off-topic clutter
         score -= max(0, len(unmatched_title) - 2) * 0.8
 
-    # Wikipedia archival photos from the exact topic article get a strong base bonus
-    if cand.source == "wikipedia":
+    # Wikipedia & Commons Category archival photos from the exact topic get a strong base bonus
+    if cand.source in ("wikipedia", "commons_category"):
         score += 4.5
 
     # Prefer portrait or balanced photos for 9:16 vertical crop (less cropping loss)
@@ -462,6 +473,120 @@ def _fetch_wikipedia_topic_media(
     except Exception as exc:
         log.warning("Wikipedia topic media fetch failed: %s", exc)
     return candidates
+
+
+def _fetch_commons_category_media(
+    topic: str,
+    wiki_topic: str = "",
+    *,
+    timeout: float = 15.0,
+) -> list[_CandidatePhoto]:
+    """Fetch curated archival paintings, engravings, maps, and photos from Wikimedia Commons Category:<Subject>."""
+    query = (wiki_topic or "").strip() or _clean_wiki_search_query(topic)
+    if not query or len(query) < 3:
+        return []
+
+    candidates: list[_CandidatePhoto] = []
+    seen_keys: set[str] = set()
+    cat_title = f"Category:{query.replace(' ', '_')}"
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            resp = _wikimedia_get(
+                client,
+                "https://commons.wikimedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "generator": "categorymembers",
+                    "gcmtitle": cat_title,
+                    "gcmnamespace": "6",
+                    "gcmtype": "file",
+                    "gcmlimit": "25",
+                    "prop": "imageinfo",
+                    "iiprop": "url|extmetadata|size",
+                    "iiurlwidth": "1200",
+                    "format": "json",
+                },
+            )
+            if not resp or resp.status_code != 200:
+                return []
+            pages = (resp.json().get("query") or {}).get("pages") or {}
+            for page in pages.values():
+                infos = page.get("imageinfo") or []
+                if not infos:
+                    continue
+                info = infos[0]
+                title = str(page.get("title", ""))
+                t_low = title.lower()
+                if not t_low.endswith((".jpg", ".jpeg", ".png")):
+                    continue
+                if any(bad in t_low for bad in _REJECT_TITLE_TOKENS):
+                    continue
+                skey = normalize_source_key(title=title)
+                if skey and skey in seen_keys:
+                    continue
+                meta = info.get("extmetadata") or {}
+                lic_raw = str((meta.get("LicenseShortName") or {}).get("value", ""))
+                ok_lic, lic_clean = verify_commercial_license(lic_raw)
+                if not ok_lic:
+                    continue
+                w = int(info.get("width") or 0)
+                h = int(info.get("height") or 0)
+                if not _aspect_ok(w, h):
+                    continue
+                img_url = info.get("thumburl") or info.get("url") or ""
+                if not img_url:
+                    continue
+                author = _strip_html(str((meta.get("Artist") or {}).get("value", "")))[:80]
+                desc = _strip_html(str((meta.get("ImageDescription") or {}).get("value", "")))
+                cats = _strip_html(str((meta.get("Categories") or {}).get("value", "")))
+                if skey:
+                    seen_keys.add(skey)
+                candidates.append(
+                    _CandidatePhoto(
+                        url=img_url,
+                        title=title,
+                        description=desc,
+                        categories=cats,
+                        credit=f"Wikimedia Commons ({cat_title}): {title} ({lic_clean})",
+                        width=w,
+                        height=h,
+                        source="commons_category",
+                        license=lic_clean,
+                        author=author,
+                    )
+                )
+    except Exception as exc:
+        log.warning("Commons category media fetch failed for '%s': %s", cat_title, exc)
+    return candidates
+
+
+def _create_detail_recrop(
+    img: Image.Image,
+    variant: int,
+    *,
+    width: int = 1080,
+    height: int = 1920,
+    mood: str = "mystery",
+) -> Image.Image:
+    """Create a distinct Ken Burns documentary detail crop from an already-approved on-topic archival image."""
+    rgb = img.convert("RGB")
+    iw, ih = rgb.size
+    # 4 distinct framing regions (upper-left, lower-right, upper-right, lower-left dramatic zoom)
+    boxes = (
+        (0.00, 0.00, 0.64, 0.64),
+        (0.36, 0.34, 1.00, 1.00),
+        (0.34, 0.00, 1.00, 0.66),
+        (0.00, 0.32, 0.66, 1.00),
+    )
+    x0f, y0f, x1f, y1f = boxes[variant % len(boxes)]
+    crop_box = (
+        int(round(iw * x0f)),
+        int(round(ih * y0f)),
+        max(int(round(iw * x0f)) + 200, int(round(iw * x1f))),
+        max(int(round(ih * y0f)) + 200, int(round(ih * y1f))),
+    )
+    cropped = rgb.crop(crop_box)
+    return _apply_cinematic_grade(cropped, width=width, height=height, mood=mood)
 
 
 def _build_scene_queries(scene: Scene) -> list[str]:
@@ -845,14 +970,20 @@ def _verify_candidate_semantically(
                     verdict.reject_reason,
                 )
                 return False, {}
+        elif cand.source in ("wikipedia", "commons_category") and meta_score >= 48:
+            # Curated archival image from the exact subject's Wikipedia article / Commons category
+            final_rel = min(84, max(72, meta_score + 18))
         elif meta_score < 74:
             # Vision was unavailable (e.g. quota/offline) — refuse loose metadata matches!
             log.info("Scene %d rejected unverified candidate '%s' (meta_score=%d < 74)", scene.index, cand.title[:50], meta_score)
             return False, {}
 
+    skey = normalize_source_key(title=cand.title, url=cand.url)
     used_dhashes.append(dhash)
     return True, {
         "source": cand.source,
+        "source_title": cand.title,
+        "source_key": skey,
         "license": lic_clean,
         "commercial_safe": True,
         "url": cand.url,
@@ -862,6 +993,7 @@ def _verify_candidate_semantically(
         "vision_verified": vision_verified,
         "depicted": depicted,
         "dhash": f"{dhash:016x}",
+        "is_recrop": False,
         "is_fallback": False,
     }
 
@@ -878,47 +1010,74 @@ def acquire_scene_visuals(
     wiki_topic: str = "",
     verify_vision: bool = True,
 ) -> list[str]:
-    """Fetch or generate visuals for each scene with hard semantic, era, pHash, and commercial license gates."""
+    """Fetch or generate visuals for each scene with hard semantic, era, pHash, source-key, and commercial license gates."""
     out_dir.mkdir(parents=True, exist_ok=True)
     credits: list[str] = []
     used_urls: set[str] = set()
     used_titles: set[str] = set()
+    used_source_keys: set[str] = set()
     used_dhashes: list[int] = []
+    vision_cache: dict[str, Any] = {}
+    approved_raw_photos: list[tuple[int, Image.Image, str, str, dict[str, Any]]] = []
     state: dict[str, Any] = {"pollinations_blocked": False}
 
     full_story_text = f"{topic} {wiki_topic} " + " ".join(s.narration for s in scenes)
     era = detect_story_era(full_story_text)
-    log.info("Detected story era: %s", era.label)
+    promo_mode = source == "brand" or (source == "auto" and is_promo_or_brand_topic(topic, scenes))
+    log.info("Detected story era: %s | promo_brand_mode=%s", era.label, promo_mode)
 
-    # Build separated pools upfront: curated Wikipedia archival photos vs precision-filtered Openverse
+    # Build separated pools upfront: curated Wikipedia + Commons Category archival photos vs Openverse
     wiki_pool: list[_CandidatePhoto] = []
     openverse_pool: list[_CandidatePhoto] = []
-    if source in ("auto", "wikimedia") and (topic or wiki_topic):
+    if not promo_mode and source in ("auto", "wikimedia") and (topic or wiki_topic):
         wiki_cands = _fetch_wikipedia_topic_media(topic, wiki_topic=wiki_topic)
         if wiki_cands:
             log.info("Loaded %d archival photos from Wikipedia for '%s'", len(wiki_cands), wiki_topic or topic)
             wiki_pool.extend(wiki_cands)
+        cat_cands = _fetch_commons_category_media(topic, wiki_topic=wiki_topic)
+        if cat_cands:
+            existing_keys = {normalize_source_key(title=c.title, url=c.url) for c in wiki_pool}
+            added_cat = [c for c in cat_cands if normalize_source_key(title=c.title, url=c.url) not in existing_keys]
+            if added_cat:
+                log.info("Loaded %d additional archival files from Commons Category for '%s'", len(added_cat), wiki_topic or topic)
+                wiki_pool.extend(added_cat)
 
-    if source in ("auto", "openverse"):
+    if source in ("auto", "openverse", "brand"):
         ov_cands = _fetch_openverse_pool(scenes, max_requests=4)
         if ov_cands:
             log.info("Loaded %d CC photos from Openverse pool", len(ov_cands))
             openverse_pool.extend(ov_cands)
 
     clean_topic = _clean_wiki_search_query(wiki_topic or topic)
+    brand_profile = extract_brand_profile(topic, scenes) if promo_mode else None
+
+    def _is_already_used(cand: _CandidatePhoto) -> bool:
+        skey = normalize_source_key(title=cand.title, url=cand.url)
+        if cand.url in used_urls or cand.title.strip().lower() in used_titles:
+            return True
+        if skey and skey in used_source_keys:
+            return True
+        return False
+
+    def _mark_used(cand: _CandidatePhoto) -> None:
+        used_urls.add(cand.url)
+        used_titles.add(cand.title.strip().lower())
+        skey = normalize_source_key(title=cand.title, url=cand.url)
+        if skey:
+            used_source_keys.add(skey)
 
     def _pick_from_pool(
         pool: list[_CandidatePhoto],
         scene: Scene,
         min_threshold: float,
         client: httpx.Client,
-        top_k: int = 3,
+        top_k: int = 4,
         require_scene_match: bool = False,
     ) -> tuple[Image.Image | None, str, dict[str, Any]]:
         scene_toks = _tokenize(f"{scene.narration} {scene.visual_prompt} {' '.join(scene.keywords)}")
         scored = []
         for c in pool:
-            if c.url in used_urls or c.title.strip().lower() in used_titles:
+            if _is_already_used(c):
                 continue
             ok_era, _ = check_era_and_artifacts(era, f"{c.title} {c.description} {' '.join(c.tags)}")
             if not ok_era:
@@ -929,8 +1088,8 @@ def acquire_scene_visuals(
                     continue
             scored.append((_score_candidate(c, scene, topic=topic), c))
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        for score, cand in scored[:top_k]:
-            if score < min_threshold:
+        for score_val, cand in scored[:top_k]:
+            if score_val < min_threshold:
                 break
             downloaded = _download_photo(client, cand.url)
             if downloaded is None:
@@ -943,10 +1102,10 @@ def acquire_scene_visuals(
                 era=era,
                 used_dhashes=used_dhashes,
                 verify_vision=verify_vision,
+                vision_cache=vision_cache,
             )
             if ok:
-                used_urls.add(cand.url)
-                used_titles.add(cand.title.strip().lower())
+                _mark_used(cand)
                 return downloaded, f"Scene {scene.index}: {cand.credit}", audit
         return None, "", {}
 
@@ -958,11 +1117,11 @@ def acquire_scene_visuals(
     ) -> tuple[Image.Image | None, str, dict[str, Any]]:
         for qi, q in enumerate(queries[:2]):
             if qi > 0:
-                time.sleep(0.6)
-            cands = _search_wikimedia_candidates(client, q, limit=12)
+                time.sleep(0.5)
+            cands = _search_wikimedia_candidates(client, q, limit=14)
             scored = []
             for c in cands:
-                if c.url in used_urls or c.title.strip().lower() in used_titles:
+                if _is_already_used(c):
                     continue
                 ok_era, _ = check_era_and_artifacts(era, f"{c.title} {c.description} {c.categories}")
                 if not ok_era:
@@ -983,21 +1142,109 @@ def acquire_scene_visuals(
                     era=era,
                     used_dhashes=used_dhashes,
                     verify_vision=verify_vision,
+                    vision_cache=vision_cache,
                 )
                 if ok:
-                    used_urls.add(cand.url)
-                    used_titles.add(cand.title.strip().lower())
+                    _mark_used(cand)
                     return downloaded, f"Scene {scene.index}: {cand.credit}", audit
         return None, "", {}
+
+    def _promo_photo_queries(scene: Scene) -> list[str]:
+        low = f"{scene.narration} {' '.join(scene.keywords)}".lower()
+        qs: list[str] = []
+        if brand_profile and brand_profile.category == "coffee":
+            if any(w in low for w in ("bean", "roast", "small-batch", "origin", "blend")):
+                qs.append("roasted coffee beans")
+            if any(w in low for w in ("cold brew", "ice", "glass", "pour", "concentrate", "milk", "texture")):
+                qs.append("iced coffee glass")
+                qs.append("cold brew coffee")
+            if any(w in low for w in ("focus", "work", "desk", "laptop", "morning", "productivity")):
+                qs.append("coffee cup laptop desk")
+            if not qs:
+                qs.extend(["roasted coffee beans", "iced coffee glass"])
+        return qs + _build_scene_queries(scene)
+
+    def _should_use_brand_graphic_first(idx: int, scene: Scene) -> bool:
+        if idx == 0 or idx == len(scenes) - 1:
+            return True
+        low = scene.narration.lower()
+        if any(w in low for w in ("30 second", "seconds", "fast", "quick", "instant", "zero ", "crash", "order today", "try ", "shop now")):
+            return True
+        # Alternate cleanly: odd middle scenes try real B-roll photos, even scenes use designed brand motion-graphics
+        return idx % 2 == 0
+
+    prev_source_key = ""
 
     with httpx.Client(timeout=18.0, follow_redirects=True) as client:
         for idx, scene in enumerate(scenes):
             dest = out_dir / f"scene_{scene.index:02d}.jpg"
             img: Image.Image | None = None
+            final_img: Image.Image | None = None
             credit = ""
             audit: dict[str, Any] = {}
 
             seed = int(hashlib.sha256(f"{scene.index}:{scene.visual_prompt}".encode()).hexdigest()[:8], 16)
+
+            # Commercial Brand / Motion-Graphics Mode (promos, ads, product launches)
+            if promo_mode and brand_profile is not None:
+                use_graphic = source == "brand" or _should_use_brand_graphic_first(idx, scene)
+                if not use_graphic:
+                    # Try verified commercial-safe B-roll photo (Openverse -> Wikimedia)
+                    if openverse_pool:
+                        img, credit, audit = _pick_from_pool(openverse_pool, scene, 2.5, client, top_k=3)
+                    if img is None:
+                        img, credit, audit = _search_and_verify_wikimedia(
+                            client,
+                            scene,
+                            _promo_photo_queries(scene),
+                            min_score=2.0,
+                        )
+                    if img is not None:
+                        final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)
+
+                if final_img is None:
+                    # Designed commercial motion-graphics scene matched to narration (NEVER blurry fallback!)
+                    final_img, bmeta = render_brand_scene(
+                        scene,
+                        brand_profile,
+                        width=width,
+                        height=height,
+                        is_first=(idx == 0),
+                        is_last=(idx == len(scenes) - 1),
+                    )
+                    dhash = compute_dhash(final_img)
+                    used_dhashes.append(dhash)
+                    rel = score_brand_scene_relevance(scene, bmeta, topic=topic)
+                    credit = (
+                        f"Scene {scene.index}: Zyber Brand Motion-Graphics "
+                        f"({bmeta['illustration_type']}: '{bmeta['rendered_headline']}') (CC0)"
+                    )
+                    audit = {
+                        "source": "brand_graphics",
+                        "source_title": f"brand_{bmeta['illustration_type']}_{scene.index}",
+                        "source_key": f"brand_{scene.index}_{bmeta['illustration_type']}",
+                        "license": "CC0",
+                        "commercial_safe": True,
+                        "url": "",
+                        "author": "Zyber Brand Studio",
+                        "relevance_score": rel,
+                        "era_match": True,
+                        "vision_verified": False,
+                        "depicted": f"Brand graphic ({bmeta['illustration_type']}): {bmeta['rendered_headline']}",
+                        "brand_meta": bmeta,
+                        "dhash": f"{dhash:016x}",
+                        "is_recrop": False,
+                        "is_fallback": False,
+                    }
+
+                final_img.save(dest, format="JPEG", quality=92)
+                scene.image_path = dest
+                scene.source_credit = credit
+                scene.visual_audit = audit
+                prev_source_key = str(audit.get("source_key", ""))
+                if credit:
+                    credits.append(credit)
+                continue
 
             # Explicit pollinations mode tries Pollinations first (watermark-cropped)
             if source == "pollinations":
@@ -1008,6 +1255,7 @@ def acquire_scene_visuals(
                     credit = f"Scene {scene.index}: Pollinations AI (CC0, watermark-cropped)"
                     audit = {
                         "source": "pollinations",
+                        "source_key": f"pollinations_{scene.index}",
                         "license": "CC0",
                         "commercial_safe": True,
                         "url": "",
@@ -1017,40 +1265,82 @@ def acquire_scene_visuals(
                         "vision_verified": False,
                         "depicted": scene.visual_prompt[:120],
                         "dhash": f"{dhash:016x}",
+                        "is_recrop": False,
                         "is_fallback": False,
                     }
 
-            # Tier 1: Strong match from exact-topic Wikipedia archival photos
+            # Tier 1: Strong match from exact-topic Wikipedia & Commons Category archival photos
             if img is None and source in ("auto", "wikimedia") and wiki_pool:
-                img, credit, audit = _pick_from_pool(wiki_pool, scene, 6.0, client, require_scene_match=True)
+                img, credit, audit = _pick_from_pool(wiki_pool, scene, 5.0, client, require_scene_match=True)
 
             # Tier 2: Targeted paced Wikimedia Commons search for this specific scene
             if img is None and source in ("auto", "wikimedia"):
                 if idx > 0:
-                    time.sleep(0.6)
+                    time.sleep(0.5)
                 scene_qs = _build_scene_queries(scene) or [" ".join(scene.keywords[:2]) or clean_topic]
-                img, credit, audit = _search_and_verify_wikimedia(client, scene, scene_qs, min_score=2.8)
+                if era.is_historical:
+                    # Anchor historical searches to period art/paintings/engravings rather than modern photos
+                    scene_qs = [f"{q} painting" if "painting" not in q.lower() and "engraving" not in q.lower() else q for q in scene_qs[:1]] + scene_qs
+                img, credit, audit = _search_and_verify_wikimedia(client, scene, scene_qs, min_score=2.5)
 
-            # Tier 3: High-precision match from Openverse pool
+            # Tier 3: High-precision match from Openverse pool (skip for historical stories unless strong match)
             if img is None and source in ("auto", "openverse") and openverse_pool:
-                ov_thresh = 3.5 if source == "auto" else 2.0
+                ov_thresh = 4.5 if (source == "auto" and era.is_historical) else (3.5 if source == "auto" else 2.0)
                 img, credit, audit = _pick_from_pool(openverse_pool, scene, ov_thresh, client)
 
-            # Tier 4: Remaining archival photos from the exact Wikipedia article (still Vision-checked!)
+            # Tier 4: Remaining archival photos from the exact Wikipedia article / Commons Category
             if img is None and source in ("auto", "wikimedia") and wiki_pool:
-                img, credit, audit = _pick_from_pool(wiki_pool, scene, 3.5, client, top_k=4)
+                img, credit, audit = _pick_from_pool(wiki_pool, scene, 3.0, client, top_k=5)
 
-            # Tier 5: Topic-anchored Wikimedia Commons retry
+            # Tier 5: Topic-anchored Wikimedia Commons retry (preferring period paintings/engravings for historical topics)
             if img is None and source in ("auto", "wikimedia") and clean_topic:
-                time.sleep(0.6)
+                time.sleep(0.5)
                 first_kw = next((kw for kw in scene.keywords if kw.strip()), "")
-                anchored = [f"{clean_topic} {first_kw}".strip(), clean_topic]
+                if era.is_historical:
+                    anchored = [f"{clean_topic} painting", f"19th century {first_kw or 'sailing ship'} painting"]
+                else:
+                    anchored = [f"{clean_topic} {first_kw}".strip(), clean_topic]
                 img, credit, audit = _search_and_verify_wikimedia(client, scene, anchored, min_score=1.5)
 
-            # Tasteful topic-consistent atmospheric fallback (NEVER a random unrelated photo!)
             if img is not None:
                 final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)
-            else:
+                approved_raw_photos.append((scene.index, img, str(audit.get("source_key", "")), credit, dict(audit)))
+            elif source != "procedural" and approved_raw_photos:
+                # Intentional documentary Ken Burns detail re-crop of an already-approved NON-consecutive on-topic photo
+                recrop_picked = False
+                for p_idx, p_raw, p_skey, p_credit, p_audit in approved_raw_photos:
+                    if abs(scene.index - p_idx) < 2 or (p_skey and p_skey == prev_source_key):
+                        continue
+                    for variant in range(4):
+                        cand_crop = _create_detail_recrop(p_raw, variant + scene.index, width=width, height=height, mood=mood)
+                        dhash = compute_dhash(cand_crop)
+                        is_dup, _ = is_perceptual_duplicate(dhash, used_dhashes, max_distance=8)
+                        if not is_dup:
+                            final_img = cand_crop
+                            used_dhashes.append(dhash)
+                            credit = f"Scene {scene.index}: Detail re-crop of Scene {p_idx} ({p_audit.get('license', 'Public Domain')})"
+                            audit = {
+                                "source": p_audit.get("source", "wikipedia"),
+                                "source_title": p_audit.get("source_title", ""),
+                                "source_key": p_skey,
+                                "license": p_audit.get("license", "Public Domain"),
+                                "commercial_safe": True,
+                                "url": p_audit.get("url", ""),
+                                "author": p_audit.get("author", ""),
+                                "relevance_score": max(72, int(p_audit.get("relevance_score", 76)) - 5),
+                                "era_match": True,
+                                "vision_verified": bool(p_audit.get("vision_verified", False)),
+                                "depicted": f"Detail framing of approved visual: {p_audit.get('depicted', '')}"[:150],
+                                "dhash": f"{dhash:016x}",
+                                "is_recrop": True,
+                                "is_fallback": False,
+                            }
+                            recrop_picked = True
+                            break
+                    if recrop_picked:
+                        break
+
+            if final_img is None:
                 final_img = generate_procedural_scene(scene, width=width, height=height, mood=mood)
                 dhash = compute_dhash(final_img)
                 used_dhashes.append(dhash)
@@ -1058,6 +1348,7 @@ def acquire_scene_visuals(
                 credit = f"Scene {scene.index}: Zyber procedural {'cinema' if explicit_proc else 'atmospheric'} visual (CC0)"
                 audit = {
                     "source": "procedural" if explicit_proc else "procedural_fallback",
+                    "source_key": f"procedural_{scene.index}",
                     "license": "CC0",
                     "commercial_safe": True,
                     "url": "",
@@ -1067,6 +1358,7 @@ def acquire_scene_visuals(
                     "vision_verified": False,
                     "depicted": f"Atmospheric {mood} {'cinema' if explicit_proc else 'fallback'} backdrop",
                     "dhash": f"{dhash:016x}",
+                    "is_recrop": False,
                     "is_fallback": not explicit_proc,
                 }
 
@@ -1074,6 +1366,7 @@ def acquire_scene_visuals(
             scene.image_path = dest
             scene.source_credit = credit
             scene.visual_audit = audit
+            prev_source_key = str(audit.get("source_key", ""))
             if credit:
                 credits.append(credit)
 

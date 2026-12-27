@@ -109,11 +109,13 @@ def _run_creative_qc(
     verify_subtitles_whisper: bool = False,
 ) -> tuple[int, bool, list[str], dict[str, Any]]:
     """Evaluate semantic visual relevance, historical era, duplicates, licenses, story continuity, and subtitle accuracy."""
+    from aico.video.brand_graphics import is_promo_or_brand_topic, score_brand_scene_relevance
     from aico.video.semantic import (
         check_story_continuity,
         compute_dhash,
         compute_subtitle_accuracy,
         hamming_distance,
+        normalize_source_key,
         verify_commercial_license,
     )
 
@@ -129,9 +131,15 @@ def _run_creative_qc(
         fallback_scenes: list[int] = []
         vision_verified_count = 0
 
+        is_promo = is_promo_or_brand_topic(title or script_text, scenes)
         for s in scenes:
             audit = s.visual_audit or {}
             rel = int(audit.get("relevance_score", 0)) if audit else 0
+            # Never blindly whitelist brand graphics: verify headline & illustration match narration
+            if audit.get("source") == "brand_graphics":
+                brand_meta = audit.get("brand_meta") or {}
+                recomputed = score_brand_scene_relevance(s, brand_meta, topic=title or script_text)
+                rel = min(rel, recomputed) if rel > 0 else recomputed
             # If audit wasn't populated (e.g. legacy test), score conservatively
             if not audit:
                 if s.image_path and s.image_path.is_file():
@@ -170,9 +178,13 @@ def _run_creative_qc(
                 hard_fail = True
 
         if fallback_scenes:
-            # Tasteful fallback is better than a wrong photo, but still reduces creative score honestly
+            # Procedural blur fallback must NEVER pass in commercial promos/ads
             issues.append(f"procedural atmospheric fallback used on scene(s) {fallback_scenes}")
-            score -= min(20, len(fallback_scenes) * 5)
+            if is_promo:
+                score -= min(45, len(fallback_scenes) * 15)
+                hard_fail = True
+            else:
+                score -= min(20, len(fallback_scenes) * 5)
 
         if era_failures:
             issues.append(f"historical era mismatch on scene(s) {era_failures}")
@@ -184,7 +196,7 @@ def _run_creative_qc(
             score -= min(30, len(license_failures) * 15)
             hard_fail = True
 
-        # Perceptual hash duplicate detection across scene images
+        # Perceptual hash + source title/URL duplicate detection across scene images
         dhashes: list[tuple[int, int]] = []
         try:
             from PIL import Image
@@ -197,16 +209,53 @@ def _run_creative_qc(
             pass
 
         dup_pairs: list[tuple[int, int, int]] = []
+        consecutive_dups: list[tuple[int, int]] = []
         for i in range(len(dhashes)):
             for j in range(i + 1, len(dhashes)):
                 dist = hamming_distance(dhashes[i][1], dhashes[j][1])
                 if dist <= 6:
                     dup_pairs.append((dhashes[i][0], dhashes[j][0], dist))
+                    if abs(dhashes[j][0] - dhashes[i][0]) == 1:
+                        consecutive_dups.append((dhashes[i][0], dhashes[j][0]))
+
+        # Also check duplicate source file title / URL (allowing non-consecutive intentional re-crops)
+        source_dup_pairs: list[tuple[int, int, str]] = []
+        scene_keys: list[tuple[int, str, bool]] = []
+        for s in scenes:
+            audit = s.visual_audit or {}
+            skey = str(audit.get("source_key") or "").strip()
+            if not skey and (audit.get("url") or s.source_credit):
+                skey = normalize_source_key(
+                    title=str(audit.get("source_title") or ""),
+                    url=str(audit.get("url") or ""),
+                )
+            if skey:
+                scene_keys.append((s.index, skey, bool(audit.get("is_recrop", False))))
+
+        for i in range(len(scene_keys)):
+            for j in range(i + 1, len(scene_keys)):
+                idx_a, key_a, recrop_a = scene_keys[i]
+                idx_b, key_b, recrop_b = scene_keys[j]
+                if key_a == key_b:
+                    is_consec = abs(idx_b - idx_a) == 1
+                    if is_consec:
+                        source_dup_pairs.append((idx_a, idx_b, "consecutive_same_source"))
+                        consecutive_dups.append((idx_a, idx_b))
+                    elif not (recrop_a or recrop_b):
+                        source_dup_pairs.append((idx_a, idx_b, "duplicate_source_asset"))
+
         metrics["duplicate_visual_pairs"] = len(dup_pairs)
+        metrics["duplicate_source_pairs"] = len(source_dup_pairs)
         if dup_pairs:
             pair_str = ", ".join(f"S{a}&S{b}(d={d})" for a, b, d in dup_pairs[:4])
             issues.append(f"perceptual duplicate visuals detected: {pair_str}")
             score -= min(25, len(dup_pairs) * 12)
+        if source_dup_pairs:
+            src_str = ", ".join(f"S{a}&S{b}({why})" for a, b, why in source_dup_pairs[:4])
+            issues.append(f"duplicate source asset visuals detected: {src_str}")
+            score -= min(25, len(source_dup_pairs) * 12)
+        if consecutive_dups:
+            hard_fail = True
 
         # Story continuity
         cont = check_story_continuity(scenes, title=title, hook=hook)
