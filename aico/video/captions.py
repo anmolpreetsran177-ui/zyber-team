@@ -318,6 +318,45 @@ def _repair_name_list_chunks(
     return [c for c in out if c]
 
 
+def _repair_dangling_chunks(
+    chunks: list[list[WordTiming]],
+    cuts: list[float],
+    *,
+    max_chunk_chars: int,
+) -> list[list[WordTiming]]:
+    """A chunk ending on a function word ("WISH THAT", "AND WE") reads as broken.
+
+    Merge it with the next chunk in the same scene when that fits; otherwise move the
+    trailing function word(s) to the start of the next chunk."""
+
+    def scene_of(w: WordTiming) -> int:
+        mid = (w.start + min(w.end, w.start + 0.6)) / 2.0
+        return sum(1 for c in cuts if mid >= c)
+
+    def txt(c: list[WordTiming]) -> str:
+        return " ".join(w.word for w in c)
+
+    out = [list(c) for c in chunks]
+    i = 0
+    while i < len(out) - 1:
+        c, nxt = out[i], out[i + 1]
+        if is_dangling_caption_chunk(txt(c)) and scene_of(c[-1]) == scene_of(nxt[0]):
+            merged = c + nxt
+            if len(merged) <= 5 and len(txt(merged)) <= max_chunk_chars + 6:
+                out[i] = merged
+                del out[i + 1]
+                continue
+            moved = list(c)
+            carry: list[WordTiming] = []
+            while len(moved) > 1 and is_dangling_caption_chunk(txt(moved)):
+                carry.insert(0, moved.pop())
+            if carry and (len(moved) >= 2 or not is_dangling_caption_chunk(txt(moved) + " x")):
+                out[i] = moved
+                out[i + 1] = carry + nxt
+        i += 1
+    return out
+
+
 def _merge_orphan_chunks(
     chunks: list[list[WordTiming]],
     cuts: list[float],
@@ -880,6 +919,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         )
     chunks = _merge_orphan_chunks(chunks, cuts, max_chunk_chars=max_chunk_chars)
     chunks = _repair_name_list_chunks(chunks, max_chunk_chars=max_chunk_chars)
+    chunks = _repair_dangling_chunks(chunks, cuts, max_chunk_chars=max_chunk_chars)
     chunks = _merge_orphan_chunks(chunks, cuts, max_chunk_chars=max_chunk_chars)
 
     def _limit_end(seg_start: float, seg_end: float) -> float:
