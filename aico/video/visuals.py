@@ -272,6 +272,12 @@ def _is_valid_visual(img: Image.Image) -> bool:
     white_rows = float(np.mean((np.mean(lum, axis=1) > 235.0) & (np.std(lum, axis=1) < 18.0)))
     if white_cols > 0.08 or white_rows > 0.12:
         return False
+
+    # Reject near-black / severely underexposed night photos (e.g. pitch-black frame with one tiny lamp)
+    mean_lum = float(np.mean(lum))
+    dark_frac = float(np.mean(lum < 28.0))
+    if mean_lum < 26.0 or (dark_frac > 0.72 and mean_lum < 42.0):
+        return False
     return True
 
 
@@ -1176,6 +1182,7 @@ def acquire_scene_visuals(
     prev_source_key = ""
     prev_brand_illus = ""
     used_brand_headlines: set[str] = set()
+    used_brand_illus_counts: dict[str, int] = {}
 
     with httpx.Client(timeout=18.0, follow_redirects=True) as client:
         for idx, scene in enumerate(scenes):
@@ -1215,6 +1222,7 @@ def acquire_scene_visuals(
                         is_last=(idx == len(scenes) - 1),
                         prev_illus=prev_brand_illus,
                         used_headlines=used_brand_headlines,
+                        used_illus_counts=used_brand_illus_counts,
                     )
                     prev_brand_illus = str(bmeta.get("illustration_type", ""))
                     dhash = compute_dhash(final_img)

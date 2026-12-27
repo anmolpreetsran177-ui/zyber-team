@@ -79,9 +79,34 @@ def _render_scene_clip(
 
 
 def _concat_with_xfade(clips: list[Path], durations: list[float], out_mp4: Path, *, xfade_dur: float = 0.25) -> Path:
-    """Join scene clips using smooth FFmpeg xfade transitions."""
+    """Join scene clips using smooth FFmpeg xfade transitions, or crisp hard cuts when xfade_dur <= 0."""
     if len(clips) == 1:
         shutil.copy2(clips[0], out_mp4)
+        return out_mp4
+    if xfade_dur <= 0.0:
+        # Crisp hard cuts: prevents ghosted overlapping headlines on motion-graphics promo cards
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+        for c in clips:
+            cmd.extend(["-i", str(c)])
+        in_labels = "".join(f"[{i}:v:0]" for i in range(len(clips)))
+        cmd.extend(
+            [
+                "-filter_complex",
+                f"{in_labels}concat=n={len(clips)}:v=1:a=0[vout]",
+                "-map",
+                "[vout]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "21",
+                "-pix_fmt",
+                "yuv420p",
+                str(out_mp4),
+            ]
+        )
+        subprocess.run(cmd, check=True, timeout=240)
         return out_mp4
 
     cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
@@ -242,8 +267,9 @@ def render_script_to_video(
             topic=f"{plan.title} | {topic_or_script[:140]}" if plan.title and topic_or_script and plan.title.lower() not in topic_or_script.lower() else (topic_or_script[:140] or plan.title),
             wiki_topic=plan.wiki_topic,
         )
-        # Compensate scene clip durations for xfade overlap so video duration matches audio cleanly
-        xfade_dur = 0.22 if len(plan.scenes) > 1 else 0.0
+        # Use crisp hard cuts on brand motion-graphics promos to eliminate ghosted double headlines
+        has_brand_cards = is_brand_promo or any((s.visual_audit or {}).get("source") == "brand_graphics" for s in plan.scenes)
+        xfade_dur = 0.0 if has_brand_cards else (0.22 if len(plan.scenes) > 1 else 0.0)
         clips: list[Path] = []
         clip_durs: list[float] = []
         for idx, scene in enumerate(plan.scenes):

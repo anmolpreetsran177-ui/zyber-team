@@ -190,6 +190,19 @@ def extract_brand_profile(topic: str, scenes: list[Scene] | None = None) -> Bran
     )
 
 
+def _trim_words(text: str, max_chars: int = 24) -> str:
+    """Trim text cleanly on whole-word boundaries (never slicing a word mid-character)."""
+    words = [w for w in text.strip().split() if w]
+    out: list[str] = []
+    for w in words:
+        cand = " ".join(out + [w])
+        if len(cand) <= max_chars or not out:
+            out.append(w)
+        else:
+            break
+    return " ".join(out)[:max_chars].strip()
+
+
 def _pick_illustration_type(
     scene: Scene,
     profile: BrandProfile,
@@ -197,38 +210,47 @@ def _pick_illustration_type(
     is_first: bool,
     is_last: bool,
     prev_illus: str = "",
+    used_illus_counts: dict[str, int] | None = None,
 ) -> str:
     low = f"{scene.narration} {' '.join(scene.keywords)}".lower()
     if is_last or any(w in low for w in ("order today", "shop now", "get yours", "today with", "visit ", "order now", "grab your")):
         return "cta"
 
-    candidates: list[str] = []
+    matched: list[str] = []
     if any(w in low for w in ("30 second", "thirty second", "seconds", "fast", "quick", "instant", "rush", "minute", "watch how")):
-        candidates.append("stopwatch")
+        matched.append("stopwatch")
     if profile.category == "coffee":
-        if any(w in low for w in ("bottle", "compact", "concentrate", "pack", "servings", "fridge")):
-            candidates.append("coffee_bottle")
-        if any(w in low for w in ("bean", "roast", "small-batch", "origin", "arabica", "craft")):
-            candidates.append("coffee_beans")
-        if any(w in low for w in ("ice", "glass", "pour", "water", "milk", "swirl", "sip", "crisp", "refresh")):
-            candidates.append("iced_glass")
-    if any(w in low for w in ("focus", "energy", "crash", "jitter", "benefit", "zero ", "smooth", "productivity", "unlock", "clean", "hours", "sugar")):
-        candidates.append("benefits")
+        if any(w in low for w in ("bottle", "compact", "concentrate", "pack", "servings", "fridge", "equipment", "machine")):
+            matched.append("coffee_bottle")
+        if any(w in low for w in ("bean", "roast", "small-batch", "origin", "arabica", "craft", "batch")):
+            matched.append("coffee_beans")
+        if any(w in low for w in ("ice", "glass", "pour", "water", "milk", "swirl", "sip", "crisp", "refresh", "elixir")):
+            matched.append("iced_glass")
+    if any(w in low for w in ("focus", "energy", "crash", "jitter", "benefit", "zero ", "smooth", "productivity", "unlock", "clean", "hours", "sugar", "peak", "creative")):
+        matched.append("benefits")
 
-    if profile.category == "coffee":
-        for fallback_t in ("coffee_bottle", "iced_glass", "coffee_beans", "benefits", "stopwatch"):
-            if fallback_t not in candidates:
-                candidates.append(fallback_t)
-    else:
-        for fallback_t in ("product_hero", "benefits", "stopwatch"):
-            if fallback_t not in candidates:
-                candidates.append(fallback_t)
+    pool = (
+        ["coffee_bottle", "iced_glass", "coffee_beans", "benefits", "stopwatch"]
+        if profile.category == "coffee"
+        else ["product_hero", "benefits", "stopwatch"]
+    )
+    candidates = list(matched)
+    for fallback_t in pool:
+        if fallback_t not in candidates:
+            candidates.append(fallback_t)
 
     if is_first and profile.category == "coffee" and "coffee_bottle" in candidates:
         return "coffee_bottle"
 
-    # Prefer the top matching illustration that differs from the immediately preceding scene
-    for c in candidates:
+    counts = used_illus_counts or {}
+    # Among semantically matched illustrations, prefer the least-used one that isn't prev_illus
+    if matched:
+        order = {c: i for i, c in enumerate(matched)}
+        non_prev = [c for c in matched if c != prev_illus] or list(matched)
+        ranked = sorted(non_prev, key=lambda c: (counts.get(c, 0), order[c]))
+        return ranked[0]
+
+    for c in sorted(candidates, key=lambda x: (counts.get(x, 0), candidates.index(x))):
         if c != prev_illus:
             return c
     return candidates[0]
@@ -240,47 +262,80 @@ def _extract_scene_headline(
     illus: str,
     used_headlines: set[str] | None = None,
 ) -> tuple[str, str]:
-    """Derive a punchy 2-4 word commercial headline directly from scene narration, avoiding repeats."""
+    """Derive a punchy, complete, non-repeating 2-4 word commercial headline directly from scene narration."""
     used = used_headlines if used_headlines is not None else set()
     narr = scene.narration.strip()
     low = narr.lower()
 
     if illus == "cta":
-        hl = f"TRY {profile.short_mark} TODAY"
-        return hl[:26], "LIMITED LAUNCH OFFER"
-
-    raw_words = re.findall(r"[A-Za-z0-9'-]+", narr)
-    key_words = [w for w in raw_words if w.lower() not in _STOPWORDS and len(w) >= 3]
-    dynamic_hl = (" ".join(key_words[:3]).upper() if len(key_words) >= 2 else profile.brand_name)[:26]
+        hl = _trim_words(f"TRY {profile.short_mark} TODAY", 24)
+        if hl in used:
+            hl = _trim_words(f"ORDER {profile.short_mark} NOW", 24)
+        return hl, "LIMITED LAUNCH OFFER"
 
     candidates: list[tuple[str, str]] = []
-    if illus == "stopwatch":
+    if any(w in low for w in ("equipment", "messy", "machine", "grinder", "no brewer", "no filter")):
+        candidates.append(("NO MESSY GEAR", "ZERO BREWING HASSLE"))
+        candidates.append(("SKIP THE MACHINE", "EFFORTLESS COLD BREW"))
+    if any(w in low for w in ("peak", "productivity", "creative", "workflow", "clarity", "deep work")):
+        candidates.append(("PEAK DAILY FOCUS", "CLEAN ALL-DAY ENERGY"))
+        candidates.append(("FUEL YOUR BEST WORK", "SUSTAINED CLARITY"))
+    if illus == "stopwatch" or any(w in low for w in ("30 second", "thirty second", "in 30", "seconds")):
         m = re.search(r"\b(\d+)\s*(?:second|sec|s)\b", low)
-        if m or any(w in low for w in ("30", "thirty", "second", "seconds")):
-            sec = m.group(1) if m else "30"
-            candidates.append((f"READY IN {sec} SECONDS", "ZERO PREP TIME"))
-        if any(w in low for w in ("instant", "fast", "quick", "rush", "minute")):
-            candidates.append(("INSTANT COLD BREW", "CRAFTED IN SECONDS"))
+        sec = m.group(1) if m else "30"
+        candidates.append((f"READY IN {sec} SECONDS", "ZERO PREP TIME"))
+        candidates.append(("BARISTA IN SECONDS", "CRAFTED FOR SPEED"))
+    if any(w in low for w in ("instant", "fast", "quick", "rush", "minute")):
+        candidates.append(("INSTANT COLD BREW", "CRAFTED IN SECONDS"))
+    if "pour" in low or ("ice" in low and ("milk" in low or "water" in low or "glass" in low or "elixir" in low)):
+        candidates.append(("POUR OVER ICE", "INSTANT COLD BREW"))
+        candidates.append(("ADD ICE & ENJOY", "BARISTA-GRADE SIP"))
     if "bottle" in low or "compact" in low or "servings" in low:
         candidates.append(("ONE COMPACT BOTTLE", "14+ SMOOTH SERVINGS"))
-    if "bean" in low or "roast" in low or "small-batch" in low:
+    if "concentrate" in low:
+        candidates.append(("PURE CONCENTRATE", "SMALL-BATCH CRAFT"))
+    if "bean" in low or "roast" in low or "small-batch" in low or "batch" in low or "origin" in low:
         candidates.append(("SMALL-BATCH ROAST", "SINGLE-ORIGIN BEANS"))
-    if "pour" in low or ("ice" in low and ("milk" in low or "water" in low or "concentrate" in low)):
-        candidates.append(("POUR OVER ICE", "INSTANT COLD BREW"))
+        candidates.append(("ROASTED FRESH DAILY", "LIMITED SMALL BATCHES"))
+        candidates.append(("SINGLE-ORIGIN CRAFT", "ARTISAN ROASTING"))
     if "focus" in low or "laser" in low:
         candidates.append(("UNLOCK LASER FOCUS", "CLEAN CAFFEINE"))
-    if "crash" in low or "bitter" in low or "sugar" in low:
+    if "crash" in low or "bitter" in low or "sugar" in low or "jitter" in low:
         candidates.append(("DITCH THE CRASH", "SMOOTH ALL-DAY ENERGY"))
         candidates.append(("ZERO HARSH CRASH", "CLEAN SUSTAINED FOCUS"))
-    if "sip" in low or "smooth" in low or "crisp" in low or "taste" in low:
+        candidates.append(("ZERO BITTERNESS", "PURE SMOOTH ENERGY"))
+    if "sip" in low or "smooth" in low or "crisp" in low or "taste" in low or "mahogany" in low:
         candidates.append(("SILKY SMOOTH TASTE", "ZERO BITTERNESS"))
+        candidates.append(("BOLD CAFE FLAVOR", "CRAFTED COLD BREW"))
 
-    candidates.append((dynamic_hl, profile.tagline))
+    # Clean category-safe fallback bank so no headline EVER clips mid-phrase or duplicates
+    fallback_bank = (
+        [
+            ("CAFE QUALITY AT HOME", profile.tagline),
+            ("SMOOTH ALL-DAY FUEL", "CLEAN CAFFEINE"),
+            ("UPGRADE YOUR MORNING", profile.tagline),
+            ("CRAFTED FOR CREATORS", "ZERO JITTER FOCUS"),
+            ("PURE COLD BREW CRAFT", "SMALL-BATCH ROAST"),
+            ("BOLD & REFRESHING", "READY ANYTIME"),
+            ("NO LINES, NO WAITING", "BARISTA AT HOME"),
+            ("CLEAN MORNING RITUAL", profile.tagline),
+        ]
+        if profile.category == "coffee"
+        else [
+            ("BUILT FOR RESULTS", profile.tagline),
+            ("FAST & EFFORTLESS", profile.tagline),
+            ("DESIGNED FOR QUALITY", profile.tagline),
+            ("UPGRADE YOUR WORKFLOW", profile.tagline),
+            ("PROVEN PERFORMANCE", profile.tagline),
+        ]
+    )
+    candidates.extend(fallback_bank)
 
     for hl, eye in candidates:
-        if hl and hl not in used:
-            return hl[:26], eye[:26]
-    return dynamic_hl[:26], profile.tagline[:26]
+        clean_hl = _trim_words(hl, 24)
+        if clean_hl and clean_hl not in used:
+            return clean_hl, _trim_words(eye, 26)
+    return _trim_words(f"{profile.short_mark} #{scene.index}", 24), _trim_words(profile.tagline, 26)
 
 
 def _extract_benefit_pills(scene: Scene, profile: BrandProfile) -> list[str]:
@@ -674,6 +729,7 @@ def render_brand_scene(
     is_last: bool = False,
     prev_illus: str = "",
     used_headlines: set[str] | None = None,
+    used_illus_counts: dict[str, int] | None = None,
 ) -> tuple[Image.Image, dict[str, Any]]:
     """Render a crisp 2x-supersampled commercial brand/motion-graphics frame matched to the scene."""
     ss = 2
@@ -684,7 +740,16 @@ def render_brand_scene(
     img, is_light = _draw_background(W, H, profile, layout_mode=layout_mode, scene_index=scene.index)
     draw = ImageDraw.Draw(img, "RGBA")
 
-    illus = _pick_illustration_type(scene, profile, is_first=is_first, is_last=is_last, prev_illus=prev_illus)
+    illus = _pick_illustration_type(
+        scene,
+        profile,
+        is_first=is_first,
+        is_last=is_last,
+        prev_illus=prev_illus,
+        used_illus_counts=used_illus_counts,
+    )
+    if used_illus_counts is not None:
+        used_illus_counts[illus] = used_illus_counts.get(illus, 0) + 1
     headline, eyebrow = _extract_scene_headline(scene, profile, illus, used_headlines=used_headlines)
     if used_headlines is not None:
         used_headlines.add(headline)

@@ -165,7 +165,7 @@ def select_best_moments(
                         content=(
                             f"Rank the top {max_clips} most engaging viral Short moments from these transcript windows:\n"
                             + "\n".join(lines)
-                            + '\nRespond with ONLY JSON: [{"index": 0, "score": 92, "title": "...", "reason": "..."}]'
+                            + '\nKeep each title concise (3 to 5 words, max 32 characters, complete phrase with no ellipsis).\nRespond with ONLY JSON: [{"index": 0, "score": 92, "title": "...", "reason": "..."}]'
                         ),
                     ),
                 ],
@@ -181,7 +181,7 @@ def select_best_moments(
                             if 0 <= ci < len(candidates):
                                 candidates[ci].score = float(item.get("score", candidates[ci].score))
                                 if item.get("title"):
-                                    candidates[ci].title = str(item["title"])[:45]
+                                    candidates[ci].title = str(item["title"]).strip().rstrip(".")[:34]
                                 if item.get("reason"):
                                     candidates[ci].reason = str(item["reason"])[:80]
         except Exception as exc:

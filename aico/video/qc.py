@@ -130,6 +130,9 @@ def _run_creative_qc(
         license_failures: list[int] = []
         fallback_scenes: list[int] = []
         vision_verified_count = 0
+        brand_graphic_count = 0
+        photo_visual_count = 0
+        brand_headlines_seen: dict[str, list[int]] = {}
 
         is_promo = is_promo_or_brand_topic(title or script_text, scenes)
         for s in scenes:
@@ -137,9 +140,15 @@ def _run_creative_qc(
             rel = int(audit.get("relevance_score", 0)) if audit else 0
             # Never blindly whitelist brand graphics: verify headline & illustration match narration
             if audit.get("source") == "brand_graphics":
+                brand_graphic_count += 1
                 brand_meta = audit.get("brand_meta") or {}
                 recomputed = score_brand_scene_relevance(s, brand_meta, topic=title or script_text)
                 rel = min(rel, recomputed) if rel > 0 else recomputed
+                hl_norm = re.sub(r"\s+", " ", str(brand_meta.get("rendered_headline") or "").strip().upper())
+                if hl_norm:
+                    brand_headlines_seen.setdefault(hl_norm, []).append(s.index)
+            elif audit and not audit.get("is_fallback"):
+                photo_visual_count += 1
             # If audit wasn't populated (e.g. legacy test), score conservatively
             if not audit:
                 if s.image_path and s.image_path.is_file():
@@ -165,6 +174,16 @@ def _run_creative_qc(
         metrics["visual_relevance_min"] = min_rel
         metrics["vision_verified_scenes"] = vision_verified_count
         metrics["fallback_scenes"] = fallback_scenes
+        metrics["photo_visuals"] = photo_visual_count
+        metrics["brand_graphic_visuals"] = brand_graphic_count
+
+        # Block repeated brand headlines across scenes
+        dup_headlines = {hl: idxs for hl, idxs in brand_headlines_seen.items() if len(idxs) > 1}
+        metrics["duplicate_brand_headlines"] = len(dup_headlines)
+        if dup_headlines:
+            hl_str = ", ".join(f"'{hl}'({idxs})" for hl, idxs in list(dup_headlines.items())[:3])
+            issues.append(f"duplicate brand headline(s) across scenes: {hl_str}")
+            score -= min(25, len(dup_headlines) * 15)
 
         # Visual relevance directly drives creative score (no inflation!)
         if avg_rel < 85:
@@ -196,17 +215,33 @@ def _run_creative_qc(
             score -= min(30, len(license_failures) * 15)
             hard_fail = True
 
-        # Perceptual hash + source title/URL duplicate detection across scene images
+        # Perceptual hash + near-black exposure check across scene images
         dhashes: list[tuple[int, int]] = []
+        near_black_scenes: list[int] = []
         try:
+            import numpy as _np
             from PIL import Image
 
             for s in scenes:
                 if s.image_path and s.image_path.is_file():
                     with Image.open(s.image_path) as im:
                         dhashes.append((s.index, compute_dhash(im)))
+                        # Check photo scenes for severely underexposed / near-black visuals
+                        if (s.visual_audit or {}).get("source") != "brand_graphics":
+                            small = im.convert("RGB").resize((120, 120))
+                            arr = _np.asarray(small, dtype=_np.float32)
+                            lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+                            mean_l = float(_np.mean(lum))
+                            dark_f = float(_np.mean(lum < 26.0))
+                            if mean_l < 22.0 or (dark_f > 0.78 and mean_l < 38.0):
+                                near_black_scenes.append(s.index)
         except Exception:
             pass
+
+        metrics["near_black_scenes"] = near_black_scenes
+        if near_black_scenes:
+            issues.append(f"near-black underexposed visual on scene(s) {near_black_scenes}")
+            score -= min(30, len(near_black_scenes) * 15)
 
         dup_pairs: list[tuple[int, int, int]] = []
         consecutive_dups: list[tuple[int, int]] = []
@@ -278,6 +313,11 @@ def _run_creative_qc(
             if sub_res["score"] < 75:
                 issues.append(f"subtitle accuracy low ({sub_res['score']}%, WER={sub_res['wer']})")
                 score -= min(25, (75 - sub_res["score"]) // 2 + 5)
+
+    # Honest scoring for all-graphics commercial promos: cap at 88 when 0 live B-roll photos were mixed in
+    if scenes and is_promo and brand_graphic_count == len(scenes) and photo_visual_count == 0 and len(scenes) >= 4:
+        metrics["all_graphics_promo_cap"] = 88
+        score = min(score, 88)
 
     score = max(0, min(100, score))
     passed = score >= 75 and not hard_fail

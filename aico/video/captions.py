@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import difflib
 import os
+import re
 import subprocess
 import textwrap
 from pathlib import Path
@@ -45,6 +47,111 @@ def proportional_word_timings(scenes: list[Scene], spans: list[tuple[float, floa
     return timings
 
 
+
+def _merge_dangling_punctuation(words: list[WordTiming]) -> list[WordTiming]:
+    """Attach split numeric/punctuation tokens like ',500' or "'s" back onto the previous word."""
+    merged: list[WordTiming] = []
+    for wt in words:
+        tok = wt.word.strip()
+        if not tok:
+            continue
+        is_dangling = (
+            bool(merged)
+            and (
+                tok[0] in ",.!?;:%"
+                or re.fullmatch(r"['’](?:s|t|re|ve|ll|d|m)", tok, re.IGNORECASE) is not None
+            )
+        )
+        if is_dangling:
+            prev = merged[-1]
+            merged[-1] = WordTiming(
+                word=f"{prev.word}{tok}",
+                start=prev.start,
+                end=max(prev.end, wt.end),
+            )
+        else:
+            merged.append(WordTiming(word=tok, start=wt.start, end=wt.end))
+    return merged
+
+
+def reconcile_words_with_script(
+    whisper_words: list[WordTiming],
+    scenes: list[Scene],
+    spans: list[tuple[float, float]],
+) -> list[WordTiming]:
+    """Map Whisper word-level timestamps onto the exact ground-truth script words to eliminate ASR typos."""
+    prop = proportional_word_timings(scenes, spans)
+    if not prop:
+        return _merge_dangling_punctuation(whisper_words)
+    clean_hyp = _merge_dangling_punctuation(whisper_words)
+    if not clean_hyp:
+        return prop
+
+    def _norm(w: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", w.lower())
+
+    ref_norm = [_norm(w.word) for w in prop]
+    hyp_norm = [_norm(w.word) for w in clean_hyp]
+
+    matcher = difflib.SequenceMatcher(None, ref_norm, hyp_norm, autojunk=False)
+    # If Whisper output is wildly mismatched (<35% token ratio), keep proportional timings safely
+    if matcher.ratio() < 0.35:
+        return prop
+
+    out: list[WordTiming | None] = [None] * len(prop)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                hw = clean_hyp[j1 + k]
+                out[i1 + k] = WordTiming(word=prop[i1 + k].word, start=hw.start, end=hw.end)
+        elif tag == "replace":
+            # Distribute the exact Whisper window [j1..j2) across the script words [i1..i2)
+            win_start = clean_hyp[j1].start
+            win_end = max(win_start + 0.08 * max(1, i2 - i1), clean_hyp[j2 - 1].end)
+            weights = [max(2, len(prop[idx].word)) for idx in range(i1, i2)]
+            total_w = float(sum(weights))
+            cur = win_start
+            for idx, wt in zip(range(i1, i2), weights):
+                dur = (win_end - win_start) * (wt / total_w)
+                out[idx] = WordTiming(word=prop[idx].word, start=round(cur, 3), end=round(cur + dur, 3))
+                cur += dur
+
+    # Fill any deleted (unmatched) script words smoothly between neighboring matched timestamps
+    i = 0
+    while i < len(out):
+        if out[i] is not None:
+            i += 1
+            continue
+        run_start = i
+        while i < len(out) and out[i] is None:
+            i += 1
+        run_end = i
+        left_t = out[run_start - 1].end if run_start > 0 and out[run_start - 1] is not None else prop[run_start].start
+        right_t = out[run_end].start if run_end < len(out) and out[run_end] is not None else prop[run_end - 1].end
+        if right_t <= left_t + 0.05:
+            right_t = left_t + 0.16 * (run_end - run_start)
+        weights = [max(2, len(prop[idx].word)) for idx in range(run_start, run_end)]
+        total_w = float(sum(weights))
+        cur = left_t
+        for idx, wt in zip(range(run_start, run_end), weights):
+            dur = (right_t - left_t) * (wt / total_w)
+            out[idx] = WordTiming(word=prop[idx].word, start=round(cur, 3), end=round(cur + dur, 3))
+            cur += dur
+
+    # Guarantee monotonic, positive-duration timings
+    final: list[WordTiming] = []
+    for item in out:
+        assert item is not None
+        st = item.start
+        en = item.end
+        if final and st < final[-1].start:
+            st = final[-1].end
+        if en <= st + 0.02:
+            en = round(st + 0.08, 3)
+        final.append(WordTiming(word=item.word, start=round(st, 3), end=round(en, 3)))
+    return final
+
+
 def align_words_whisper(
     wav_path: Path,
     *,
@@ -71,7 +178,14 @@ def align_words_whisper(
         if _sr != 16000 and len(_pcm) > 0:
             _new_len = int(round(len(_pcm) * 16000.0 / _sr))
             _pcm = _np.interp(_np.linspace(0, len(_pcm) - 1, _new_len), _np.arange(len(_pcm)), _pcm).astype(_np.float32)
-        segments, _info = model.transcribe(_pcm, word_timestamps=True, beam_size=1, vad_filter=False)
+        prompt_txt = " ".join(s.narration.strip() for s in (scenes or []) if s.narration.strip())[:220] or None
+        segments, _info = model.transcribe(
+            _pcm,
+            word_timestamps=True,
+            beam_size=1,
+            vad_filter=False,
+            initial_prompt=prompt_txt,
+        )
         words: list[WordTiming] = []
         for seg in segments:
             if not seg.words:
@@ -80,7 +194,10 @@ def align_words_whisper(
                 txt = (w.word or "").strip()
                 if txt and w.end > w.start:
                     words.append(WordTiming(word=txt, start=round(float(w.start), 3), end=round(float(w.end), 3)))
+        words = _merge_dangling_punctuation(words)
         if len(words) >= 4:
+            if scenes and spans:
+                return reconcile_words_with_script(words, scenes, spans)
             return words
     except Exception as exc:
         log.warning("faster-whisper alignment fallback: %s", exc)
@@ -241,10 +358,27 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events: list[str] = []
 
     if title.strip():
-        wrapped_lines = textwrap.wrap(title.strip().upper()[:56], width=title_wrap, max_lines=2, placeholder="...")
-        clean_title = r"\N".join(_ass_escape(line) for line in wrapped_lines)
+        raw_title = re.sub(r"\s+", " ", title.strip().upper())
+        # Fit title cleanly on up to 2 lines without ugly '...' ellipsis truncation
+        wrapped_lines = textwrap.wrap(raw_title, width=title_wrap)
+        eff_title_fs = title_font
+        if len(wrapped_lines) > 2:
+            # Try a wider line wrap paired with slightly smaller title font
+            wider_wrap = int(title_wrap * 1.28)
+            wrapped_lines = textwrap.wrap(raw_title, width=wider_wrap)
+            eff_title_fs = max(36, int(title_font * 0.84))
+        if len(wrapped_lines) > 2:
+            # Trim cleanly at whole-word boundary to 2 lines (never mid-word or '...')
+            wrapped_lines = wrapped_lines[:2]
+            while wrapped_lines[-1] and wrapped_lines[-1].split()[-1] in {"IN", "OF", "THE", "AND", "TO", "FOR", "A", "AN", "ON", "WITH"}:
+                parts = wrapped_lines[-1].split()[:-1]
+                if not parts:
+                    break
+                wrapped_lines[-1] = " ".join(parts)
+        clean_title = r"\N".join(_ass_escape(line) for line in wrapped_lines if line.strip())
+        t_fs_tag = f"\\fs{eff_title_fs}" if eff_title_fs < title_font else ""
         events.append(
-            f"Dialogue: 1,0:00:00.10,0:00:02.60,TitleCard,,0,0,0,,{{\\fad(200,400)}}{clean_title}"
+            f"Dialogue: 1,0:00:00.10,0:00:02.60,TitleCard,,0,0,0,,{{\\fad(200,400){t_fs_tag}}}{clean_title}"
         )
 
     chunks = _group_words_into_safe_chunks(
