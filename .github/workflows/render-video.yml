@@ -34,6 +34,10 @@ on:
         description: Visual source (auto, openverse, wikimedia, pollinations, procedural)
         required: false
         default: "auto"
+      aspect_ratio:
+        description: Output aspect ratio (9:16, 16:9, 1:1)
+        required: false
+        default: "9:16"
       send_telegram:
         description: Deliver finished MP4 to Telegram (true or false)
         required: false
@@ -87,6 +91,7 @@ jobs:
           VOICE: ${{ inputs.voice || 'en_US-ryan-medium' }}
           CAPTION_STYLE: ${{ inputs.caption_style || 'karaoke' }}
           VISUAL_SOURCE: ${{ inputs.visual_source || 'auto' }}
+          ASPECT_RATIO: ${{ inputs.aspect_ratio || '9:16' }}
           SEND_TELEGRAM: ${{ inputs.send_telegram || 'true' }}
           CHAT_ID: ${{ inputs.chat_id || '0' }}
         run: |
@@ -98,13 +103,13 @@ jobs:
           if [ "$KIND" = "clipvideo" ]; then
             python -m aico video-clip "$PAYLOAD" --output-dir out_videos --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
           else
-            python -m aico video-make "$PAYLOAD" --duration "$DURATION" --voice "$VOICE" --caption-style "$CAPTION_STYLE" --visual-source "$VISUAL_SOURCE" --output "out_videos/zyber-short-${JOB_ID}.mp4" --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
+            python -m aico video-make "$PAYLOAD" --duration "$DURATION" --voice "$VOICE" --caption-style "$CAPTION_STYLE" --visual-source "$VISUAL_SOURCE" --aspect-ratio "$ASPECT_RATIO" --output "out_videos/zyber-short-${JOB_ID}.mp4" --job-id "$JOB_ID" --chat-id "$CHAT_ID" $TG_FLAG
           fi
       - name: Upload rendered MP4 artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: zyber-video-job-${{ inputs.job_id || github.run_id }}
-          path: out_videos/*.mp4
+          path: out_videos/
           if-no-files-found: ignore
           retention-days: 14

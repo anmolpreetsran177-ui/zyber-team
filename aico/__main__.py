@@ -60,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     vmake.add_argument("--voice", default="")
     vmake.add_argument("--caption-style", default="")
     vmake.add_argument("--visual-source", default="")
+    vmake.add_argument("--aspect-ratio", default="", choices=["", "9:16", "16:9", "1:1"])
     vmake.add_argument("--output", default="")
     vmake.add_argument("--job-id", type=int, default=0)
     vmake.add_argument("--send-telegram", action="store_true")
@@ -170,6 +171,10 @@ def main(argv: list[str] | None = None) -> int:
                 cfg.caption_style = args.caption_style
             if args.visual_source:
                 cfg.visual_source = args.visual_source
+            if getattr(args, "aspect_ratio", ""):
+                from aico.video.models import ASPECT_PRESETS
+                cfg.aspect_ratio = args.aspect_ratio
+                cfg.width, cfg.height = ASPECT_PRESETS[args.aspect_ratio]
             topic = " ".join(args.topic).strip()
             job_id = args.job_id
             if not job_id:

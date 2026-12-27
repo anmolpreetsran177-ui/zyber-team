@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,6 +15,7 @@ from aico.video.models import QCReport, RenderResult, Scene, VideoSettings
 from aico.video.qc import run_qc
 from aico.video.scriptgen import generate_script_plan
 from aico.video.tts import synthesize_scenes
+from aico.video.semantic import write_credits_manifest
 from aico.video.visuals import acquire_scene_visuals
 
 log = get_logger("aico.video.render")
@@ -266,17 +268,28 @@ def render_script_to_video(
             target_lufs=target_lufs,
         )
 
+        script_text = " ".join(s.narration for s in plan.scenes)
+        aligned_text = " ".join(w.word for w in words)
         last_qc = run_qc(
             output_mp4,
             expected_width=cfg.width,
             expected_height=cfg.height,
             min_duration=max(6.0, total_audio_dur * 0.65),
-            max_duration=max(95.0, total_audio_dur * 1.4),
+            max_duration=max(95.0, total_audio_dur * 1.4, float(cfg.duration) * 1.5),
             captions_path=ass_path,
+            scenes=plan.scenes,
+            script_text=script_text,
+            title=plan.title,
+            hook=plan.hook,
+            aligned_transcript=aligned_text,
+            verify_subtitles_whisper=False,
         )
         proc_count = sum(1 for c in credits if "procedural" in c.lower())
         last_qc.metrics["real_visuals"] = len(credits) - proc_count
         last_qc.metrics["procedural_visuals"] = proc_count
+        credits_json, _ = write_credits_manifest(plan.scenes, output_mp4.parent, title=plan.title)
+        qc_json = output_mp4.parent / f"{output_mp4.stem}_qc.json"
+        qc_json.write_text(json.dumps(last_qc.to_dict(), indent=2), encoding="utf-8")
         log.info("Render attempt %d: %s", attempt, last_qc.summary_line())
         if last_qc.passed:
             return RenderResult(
@@ -288,6 +301,8 @@ def render_script_to_video(
                 scenes=len(plan.scenes),
                 credits=credits,
                 script_title=plan.title,
+                credits_json_path=credits_json,
+                qc_json_path=qc_json,
             )
         # Adjust parameters on retry
         if any("black-frame" in i for i in last_qc.issues):
@@ -304,5 +319,5 @@ def render_script_to_video(
         scenes=len(plan.scenes),
         credits=credits,
         script_title=plan.title,
-        error="; ".join(last_qc.issues),
+        error="; ".join(list(last_qc.issues) + list(last_qc.creative_issues)),
     )

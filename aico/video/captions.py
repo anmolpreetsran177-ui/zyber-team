@@ -114,9 +114,31 @@ def build_ass_subtitles(
     """Write a broadcast-grade 1080x1920 ASS subtitle file with active-word highlighting."""
     font = discover_bold_font()
     # ASS colors are &HAABBGGRR: Gold/Amber highlight = &H004FD5FF, White = &H00FFFFFF, Black outline = &H00000000
-    font_size = 76 if style != "minimal" else 60
-    outline = 6 if style != "minimal" else 4
-    margin_v = 360  # Cleanly above YouTube Shorts / Reels bottom controls
+    if width > height:
+        # 16:9 landscape (YouTube long-form / documentary)
+        font_size = 58 if style != "minimal" else 48
+        outline = 4 if style != "minimal" else 3
+        margin_v = 95
+        title_font = 48
+        title_margin_v = 64
+        title_wrap = 34
+        words_per_chunk = max(words_per_chunk, 5)
+    elif width == height:
+        # 1:1 square
+        font_size = 64 if style != "minimal" else 52
+        outline = 5 if style != "minimal" else 3
+        margin_v = 130
+        title_font = 48
+        title_margin_v = 80
+        title_wrap = 24
+    else:
+        # 9:16 vertical (Shorts / Reels / TikTok)
+        font_size = 76 if style != "minimal" else 60
+        outline = 6 if style != "minimal" else 4
+        margin_v = 360  # Cleanly above YouTube Shorts / Reels bottom controls
+        title_font = 54
+        title_margin_v = 150
+        title_wrap = 20
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -128,7 +150,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,{font},{font_size},&H00FFFFFF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,{outline},3,2,70,70,{margin_v},1
-Style: TitleCard,{font},54,&H004FD5FF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,1,0,1,5,3,8,80,80,150,1
+Style: TitleCard,{font},{title_font},&H004FD5FF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,1,0,1,5,3,8,80,80,{title_margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -136,7 +158,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events: list[str] = []
 
     if title.strip():
-        wrapped_lines = textwrap.wrap(title.strip().upper()[:48], width=20, max_lines=2, placeholder="...")
+        wrapped_lines = textwrap.wrap(title.strip().upper()[:56], width=title_wrap, max_lines=2, placeholder="...")
         clean_title = r"\N".join(_ass_escape(line) for line in wrapped_lines)
         events.append(
             f"Dialogue: 1,0:00:00.10,0:00:02.60,TitleCard,,0,0,0,,{{\\fad(200,400)}}{clean_title}"

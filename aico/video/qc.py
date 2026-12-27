@@ -1,4 +1,4 @@
-"""Automated post-render Quality Control using ffprobe and ffmpeg filters."""
+"""Automated post-render Technical + Creative/Semantic Quality Control."""
 
 from __future__ import annotations
 
@@ -8,7 +8,10 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from aico.video.models import QCReport
+from aico.logutil import get_logger
+from aico.video.models import QCReport, Scene
+
+log = get_logger("aico.video.qc")
 
 
 def probe_video(path: Path) -> dict[str, Any]:
@@ -77,37 +80,218 @@ def _detect_long_silence(path: Path) -> list[float]:
     return [float(m) for m in re.findall(r"silence_duration:\s*(\d+(?:\.\d+)?)", proc.stderr)]
 
 
+def _transcribe_for_subtitle_qc(video_path: Path) -> str | None:
+    """Transcribe rendered MP4 audio with faster-whisper tiny.en to verify subtitle accuracy."""
+    try:
+        from faster_whisper import WhisperModel  # type: ignore[import-untyped]
+    except Exception:
+        return None
+    try:
+        model_dir = Path("data/models/whisper")
+        model_dir.mkdir(parents=True, exist_ok=True)
+        model = WhisperModel("tiny.en", device="cpu", compute_type="int8", download_root=str(model_dir))
+        segments, _ = model.transcribe(str(video_path), beam_size=1, vad_filter=False)
+        text = " ".join((seg.text or "").strip() for seg in segments).strip()
+        return text or None
+    except Exception as exc:
+        log.warning("Subtitle ASR verification skipped: %s", exc)
+        return None
+
+
+def _run_creative_qc(
+    *,
+    video_path: Path,
+    scenes: list[Scene] | None,
+    script_text: str = "",
+    title: str = "",
+    hook: str = "",
+    aligned_transcript: str = "",
+    verify_subtitles_whisper: bool = False,
+) -> tuple[int, bool, list[str], dict[str, Any]]:
+    """Evaluate semantic visual relevance, historical era, duplicates, licenses, story continuity, and subtitle accuracy."""
+    from aico.video.semantic import (
+        check_story_continuity,
+        compute_dhash,
+        compute_subtitle_accuracy,
+        hamming_distance,
+        verify_commercial_license,
+    )
+
+    issues: list[str] = []
+    metrics: dict[str, Any] = {}
+    score = 100
+    hard_fail = False
+
+    if scenes:
+        rel_scores: list[int] = []
+        era_failures: list[int] = []
+        license_failures: list[int] = []
+        fallback_scenes: list[int] = []
+        vision_verified_count = 0
+
+        for s in scenes:
+            audit = s.visual_audit or {}
+            rel = int(audit.get("relevance_score", 0)) if audit else 0
+            # If audit wasn't populated (e.g. legacy test), score conservatively
+            if not audit:
+                if s.image_path and s.image_path.is_file():
+                    rel = 70
+                else:
+                    rel = 0
+            rel_scores.append(rel)
+            if audit.get("vision_verified"):
+                vision_verified_count += 1
+            if audit.get("is_fallback"):
+                fallback_scenes.append(s.index)
+            if audit and not audit.get("era_match", True):
+                era_failures.append(s.index)
+            lic = str(audit.get("license", ""))
+            if audit:
+                ok_lic, _ = verify_commercial_license(lic)
+                if not ok_lic and not audit.get("commercial_safe", False):
+                    license_failures.append(s.index)
+
+        avg_rel = round(sum(rel_scores) / max(1, len(rel_scores)), 1)
+        min_rel = min(rel_scores) if rel_scores else 0
+        metrics["visual_relevance_avg"] = avg_rel
+        metrics["visual_relevance_min"] = min_rel
+        metrics["vision_verified_scenes"] = vision_verified_count
+        metrics["fallback_scenes"] = fallback_scenes
+
+        # Visual relevance directly drives creative score (no inflation!)
+        if avg_rel < 85:
+            penalty = min(40, int(round((85 - avg_rel) * 0.9)))
+            score -= penalty
+        low_scenes = [s.index for s, r in zip(scenes, rel_scores) if r < 60]
+        if low_scenes:
+            issues.append(f"low visual relevance (<60) on scene(s) {low_scenes}")
+            score -= min(25, len(low_scenes) * 8)
+            if len(low_scenes) > max(1, len(scenes) // 3):
+                hard_fail = True
+
+        if fallback_scenes:
+            # Tasteful fallback is better than a wrong photo, but still reduces creative score honestly
+            issues.append(f"procedural atmospheric fallback used on scene(s) {fallback_scenes}")
+            score -= min(20, len(fallback_scenes) * 5)
+
+        if era_failures:
+            issues.append(f"historical era mismatch on scene(s) {era_failures}")
+            score -= min(35, len(era_failures) * 20)
+            hard_fail = True
+
+        if license_failures:
+            issues.append(f"unverified or non-commercial license on scene(s) {license_failures}")
+            score -= min(30, len(license_failures) * 15)
+            hard_fail = True
+
+        # Perceptual hash duplicate detection across scene images
+        dhashes: list[tuple[int, int]] = []
+        try:
+            from PIL import Image
+
+            for s in scenes:
+                if s.image_path and s.image_path.is_file():
+                    with Image.open(s.image_path) as im:
+                        dhashes.append((s.index, compute_dhash(im)))
+        except Exception:
+            pass
+
+        dup_pairs: list[tuple[int, int, int]] = []
+        for i in range(len(dhashes)):
+            for j in range(i + 1, len(dhashes)):
+                dist = hamming_distance(dhashes[i][1], dhashes[j][1])
+                if dist <= 6:
+                    dup_pairs.append((dhashes[i][0], dhashes[j][0], dist))
+        metrics["duplicate_visual_pairs"] = len(dup_pairs)
+        if dup_pairs:
+            pair_str = ", ".join(f"S{a}&S{b}(d={d})" for a, b, d in dup_pairs[:4])
+            issues.append(f"perceptual duplicate visuals detected: {pair_str}")
+            score -= min(25, len(dup_pairs) * 12)
+
+        # Story continuity
+        cont = check_story_continuity(scenes, title=title, hook=hook)
+        metrics["story_continuity_score"] = cont["score"]
+        metrics["story_cohesion"] = cont.get("cohesion", 1.0)
+        if cont["issues"]:
+            issues.extend(cont["issues"])
+            score -= max(0, (100 - cont["score"]) // 2)
+
+    # Subtitle accuracy check
+    expected_script = script_text.strip() or (" ".join(s.narration for s in (scenes or [])).strip())
+    if expected_script:
+        hyp_text = aligned_transcript.strip()
+        if not hyp_text and verify_subtitles_whisper:
+            hyp_text = _transcribe_for_subtitle_qc(video_path) or ""
+        if hyp_text:
+            sub_res = compute_subtitle_accuracy(expected_script, hyp_text)
+            metrics["subtitle_accuracy"] = sub_res["score"]
+            metrics["subtitle_wer"] = sub_res["wer"]
+            if sub_res["score"] < 75:
+                issues.append(f"subtitle accuracy low ({sub_res['score']}%, WER={sub_res['wer']})")
+                score -= min(25, (75 - sub_res["score"]) // 2 + 5)
+
+    score = max(0, min(100, score))
+    passed = score >= 75 and not hard_fail
+    return score, passed, issues, metrics
+
+
 def run_qc(
     video_path: Path,
     *,
     expected_width: int = 1080,
     expected_height: int = 1920,
     min_duration: float = 8.0,
-    max_duration: float = 120.0,
+    max_duration: float = 320.0,
     captions_path: Path | None = None,
+    scenes: list[Scene] | None = None,
+    script_text: str = "",
+    title: str = "",
+    hook: str = "",
+    aligned_transcript: str = "",
+    verify_subtitles_whisper: bool = False,
 ) -> QCReport:
-    """Verify rendered MP4 meets professional quality standards."""
+    """Verify rendered MP4 meets BOTH technical AND creative/semantic quality standards."""
     issues: list[str] = []
     metrics: dict[str, Any] = {}
-    score = 100
+    tech_score = 100
 
     if not video_path.is_file():
-        return QCReport(passed=False, score=0, issues=["output file does not exist"], metrics=metrics)
+        return QCReport(
+            passed=False,
+            score=0,
+            issues=["output file does not exist"],
+            metrics=metrics,
+            technical_score=0,
+            creative_score=0,
+            technical_passed=False,
+            creative_passed=False,
+        )
 
     size_bytes = video_path.stat().st_size
     metrics["size_bytes"] = size_bytes
     metrics["size_mb"] = round(size_bytes / (1024 * 1024), 2)
     if size_bytes < 50_000:
         issues.append(f"file too small ({size_bytes} bytes)")
-        score -= 40
-    if size_bytes > 50 * 1024 * 1024:
-        issues.append(f"file exceeds Telegram 50MB sendVideo limit ({metrics['size_mb']} MB)")
-        score -= 20
+        tech_score -= 40
+    # 50MB limit applies strictly to Telegram bots; for long-form 16:9 (>90s), allow up to 200MB
+    size_limit_mb = 200 if max_duration > 120 else 50
+    if size_bytes > size_limit_mb * 1024 * 1024:
+        issues.append(f"file exceeds {size_limit_mb}MB limit ({metrics['size_mb']} MB)")
+        tech_score -= 20
 
     try:
         info = probe_video(video_path)
     except Exception as exc:
-        return QCReport(passed=False, score=0, issues=[f"ffprobe failed: {exc}"], metrics=metrics)
+        return QCReport(
+            passed=False,
+            score=0,
+            issues=[f"ffprobe failed: {exc}"],
+            metrics=metrics,
+            technical_score=0,
+            creative_score=0,
+            technical_passed=False,
+            creative_passed=False,
+        )
 
     streams = info.get("streams") or []
     vstream = next((s for s in streams if s.get("codec_type") == "video"), None)
@@ -115,7 +299,7 @@ def run_qc(
 
     if not vstream:
         issues.append("missing video stream")
-        score -= 50
+        tech_score -= 50
     else:
         w = int(vstream.get("width", 0))
         h = int(vstream.get("height", 0))
@@ -124,15 +308,15 @@ def run_qc(
         metrics["video_codec"] = vstream.get("codec_name", "")
         if w != expected_width or h != expected_height:
             issues.append(f"resolution {w}x{h} != {expected_width}x{expected_height}")
-            score -= 35
+            tech_score -= 35
         sar = str(vstream.get("sample_aspect_ratio", "1:1"))
         if sar not in ("1:1", "0:1", "N/A", ""):
             issues.append(f"non-square pixel aspect ratio {sar} (possible stretching)")
-            score -= 20
+            tech_score -= 20
 
     if not astream:
         issues.append("missing audio stream")
-        score -= 40
+        tech_score -= 40
     else:
         metrics["audio_codec"] = astream.get("codec_name", "")
         metrics["sample_rate"] = int(astream.get("sample_rate", 0))
@@ -145,19 +329,19 @@ def run_qc(
 
     if fmt_dur < min_duration:
         issues.append(f"duration {fmt_dur:.1f}s < min {min_duration:.1f}s")
-        score -= 25
+        tech_score -= 25
     elif fmt_dur > max_duration:
         issues.append(f"duration {fmt_dur:.1f}s > max {max_duration:.1f}s")
-        score -= 15
+        tech_score -= 15
 
     if vstream and astream and abs(v_dur - a_dur) > 0.6:
         issues.append(f"A/V sync drift {abs(v_dur - a_dur):.2f}s > 0.6s")
-        score -= 25
+        tech_score -= 25
 
     if captions_path is not None:
         if not captions_path.is_file() or "Dialogue:" not in captions_path.read_text(encoding="utf-8", errors="ignore"):
             issues.append("captions file missing or empty")
-            score -= 20
+            tech_score -= 20
         else:
             metrics["captions"] = "burned-in ASS"
 
@@ -167,22 +351,54 @@ def run_qc(
             metrics["lufs"] = round(lufs, 2)
             if lufs < -22.0 or lufs > -10.0:
                 issues.append(f"loudness {lufs:.1f} LUFS out of target range [-22, -10]")
-                score -= 15
+                tech_score -= 15
         silences = _detect_long_silence(video_path)
         metrics["long_silences"] = len(silences)
         if silences:
             issues.append(f"detected {len(silences)} long silence(s) >= 2.0s (max {max(silences):.1f}s)")
-            score -= 15
+            tech_score -= 15
 
     if vstream:
         blacks = _detect_black_frames(video_path)
         metrics["black_segments"] = len(blacks)
         if blacks:
             issues.append(f"detected {len(blacks)} black-frame segment(s) >= 0.45s (max {max(blacks):.1f}s)")
-            score -= 25
+            tech_score -= 25
 
-    score = max(0, score)
-    passed = score >= 75 and not any(
+    tech_score = max(0, tech_score)
+    tech_passed = tech_score >= 75 and not any(
         k in " ".join(issues) for k in ("missing", "resolution", "black-frame", "file too small")
     )
-    return QCReport(passed=passed, score=score, issues=issues, metrics=metrics)
+
+    # Creative / Semantic QC (runs whenever scenes or script_text are provided)
+    if scenes is not None or script_text.strip():
+        creative_score, creative_passed, creative_issues, creative_metrics = _run_creative_qc(
+            video_path=video_path,
+            scenes=scenes,
+            script_text=script_text,
+            title=title,
+            hook=hook,
+            aligned_transcript=aligned_transcript,
+            verify_subtitles_whisper=verify_subtitles_whisper,
+        )
+        metrics.update(creative_metrics)
+        overall_score = min(tech_score, creative_score)
+        overall_passed = tech_passed and creative_passed
+    else:
+        creative_score = tech_score
+        creative_passed = tech_passed
+        creative_issues = []
+        overall_score = tech_score
+        overall_passed = tech_passed
+
+    return QCReport(
+        passed=overall_passed,
+        score=overall_score,
+        issues=issues,
+        metrics=metrics,
+        technical_score=tech_score,
+        creative_score=creative_score,
+        technical_passed=tech_passed,
+        creative_passed=creative_passed,
+        creative_issues=creative_issues,
+    )
