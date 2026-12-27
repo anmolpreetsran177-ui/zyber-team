@@ -294,6 +294,7 @@ def render_script_to_video(
             wiki_topic=plan.wiki_topic,
             max_card_ratio=genre_card_ratio,
             stored_brand=getattr(cfg, "stored_brand", None),
+            genre=str(getattr(cfg, "genre", "") or ""),
         )
         # Use crisp hard cuts on brand motion-graphics promos to eliminate ghosted double headlines
         has_brand_cards = is_brand_promo or any((s.visual_audit or {}).get("source") == "brand_graphics" for s in plan.scenes)

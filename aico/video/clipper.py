@@ -265,6 +265,71 @@ def _build_crop_filter(src_w: int, src_h: int, face_cx: float, target_w: int = 1
     return f"crop={crop_w}:{crop_h}:0:{y0},scale={target_w}:{target_h}:flags=lanczos,setsar=1"
 
 
+
+def _speech_keep_ranges(video_path: Path, start: float, end: float, *, min_silence: float = 1.2, keep_pad: float = 0.25) -> list[tuple[float, float]]:
+    """Kept ranges (relative to clip start) after removing long silences and leading/trailing dead air."""
+    dur = max(0.1, end - start)
+    cmd = [
+        "ffmpeg", "-hide_banner", "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", str(video_path),
+        "-af", f"silencedetect=n=-38dB:d={min_silence}", "-f", "null", "-",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    sil: list[tuple[float, float]] = []
+    cur = None
+    for line in proc.stderr.splitlines():
+        m = re.search(r"silence_start: ([\d.]+)", line)
+        if m:
+            cur = float(m.group(1))
+        m = re.search(r"silence_end: ([\d.]+)", line)
+        if m and cur is not None:
+            sil.append((cur, float(m.group(1))))
+            cur = None
+    if cur is not None:
+        sil.append((cur, dur))
+    cuts: list[tuple[float, float]] = []
+    for s0, s1 in sil:
+        a = s0 + keep_pad if s0 > 0.05 else 0.0
+        b = s1 - keep_pad if s1 < dur - 0.05 else dur
+        if b - a > 0.2:
+            cuts.append((a, b))
+    keeps: list[tuple[float, float]] = []
+    pos = 0.0
+    for a, b in cuts:
+        if a > pos + 0.05:
+            keeps.append((pos, a))
+        pos = max(pos, b)
+    if pos < dur - 0.05:
+        keeps.append((pos, dur))
+    return keeps or [(0.0, dur)]
+
+
+def _remap_words_after_cuts(words: list, keeps: list[tuple[float, float]], dur: float) -> list:
+    out = []
+    for w in words:
+        mid = (w.start + w.end) / 2.0
+        offset = 0.0
+        for a, b in keeps:
+            if a <= mid <= b:
+                ns = max(a, w.start) - a + offset
+                ne = min(b, w.end) - a + offset
+                out.append(WordTiming(word=w.word, start=round(max(0.0, ns), 3), end=round(max(ns + 0.05, ne), 3)))
+                break
+            offset += b - a
+    return out
+
+
+def _build_cut_filter(keeps: list[tuple[float, float]], crop_vf: str, ass_escaped: str) -> str:
+    parts = []
+    for i, (a, b) in enumerate(keeps):
+        parts.append(f"[0:v]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}]")
+        parts.append(f"[0:a]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS[a{i}]")
+    cc = "".join(f"[v{i}][a{i}]" for i in range(len(keeps)))
+    parts.append(f"{cc}concat=n={len(keeps)}:v=1:a=1[vc][ac]")
+    parts.append(f"[vc]{crop_vf},ass='{ass_escaped}',setsar=1[v]")
+    parts.append("[ac]loudnorm=I=-15:TP=-1.5:LRA=9[a]")
+    return ";".join(parts)
+
+
 def render_long_to_shorts(
     source: str | Path,
     output_dir: Path,
@@ -326,8 +391,24 @@ def render_long_to_shorts(
         )
         ass_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
 
-        # Trim dead leading/trailing silence + normalize loudness + burn captions
-        af = "silenceremove=start_periods=1:start_silence=0.35:start_threshold=-40dB,loudnorm=I=-15:TP=-1.5:LRA=9"
+        # Cut long silences from BOTH audio and video so they stay in sync, and remap captions.
+        # (The old audio-only silenceremove shortened audio but not video -> multi-second A/V drift.)
+        keeps = _speech_keep_ranges(video_path, moment.start, moment.end)
+        clip_words = _remap_words_after_cuts(clip_words, keeps, moment.end - moment.start)
+        ass_path = build_ass_subtitles(
+            clip_words,
+            work / f"clip_{idx:02d}.ass",
+            title=moment.title,
+            style=cfg.caption_style,
+            width=cfg.width,
+            height=cfg.height,
+        )
+        ass_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
+        af = "loudnorm=I=-15:TP=-1.5:LRA=9"
+        _dur = moment.end - moment.start
+        cut_fc = ""
+        if keeps and (len(keeps) > 1 or keeps[0][0] > 0.05 or keeps[0][1] < _dur - 0.05):
+            cut_fc = _build_cut_filter(keeps, crop_vf, ass_escaped)
         cmd = [
             "ffmpeg",
             "-y",
@@ -362,6 +443,16 @@ def render_long_to_shorts(
             "+faststart",
             str(out_mp4),
         ]
+        if cut_fc:
+            cmd = [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", f"{moment.start:.3f}", "-to", f"{moment.end:.3f}", "-i", str(video_path),
+                "-filter_complex", cut_fc,
+                "-map", "[v]", "-map", "[a]",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart",
+                str(out_mp4),
+            ]
         subprocess.run(cmd, check=True, timeout=240)
 
         qc = run_qc(

@@ -639,6 +639,14 @@ def export_dashboard_json(
     return output_path
 
 
+def _ensure_brand_name_column(memory: MemoryStore) -> None:
+    with memory._lock:
+        cols = [r[1] for r in memory._conn.execute("PRAGMA table_info(client_brand_profiles)").fetchall()]
+        if "brand_name" not in cols:
+            memory._conn.execute("ALTER TABLE client_brand_profiles ADD COLUMN brand_name TEXT NOT NULL DEFAULT ''")
+            memory._conn.commit()
+
+
 def set_brand_profile(
     memory: MemoryStore,
     client_id: int,
@@ -651,18 +659,20 @@ def set_brand_profile(
     logo_path: str = "",
     tagline: str = "",
     cta_text: str = "Order Fresh Today",
+    brand_name: str = "",
 ) -> dict[str, Any]:
     """Create or update a client's visual brand profile."""
     ensure_agency_tables(memory)
+    _ensure_brand_name_column(memory)
     now = utcnow()
     with memory._lock:
         memory._conn.execute(
             """
             INSERT INTO client_brand_profiles(
                 client_id, primary_color, accent_color, bg_color, text_color,
-                font_family, logo_path, tagline, cta_text, updated_at
+                font_family, logo_path, tagline, cta_text, brand_name, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(client_id) DO UPDATE SET
                 primary_color=excluded.primary_color,
                 accent_color=excluded.accent_color,
@@ -672,6 +682,7 @@ def set_brand_profile(
                 logo_path=excluded.logo_path,
                 tagline=excluded.tagline,
                 cta_text=excluded.cta_text,
+                brand_name=CASE WHEN excluded.brand_name != '' THEN excluded.brand_name ELSE client_brand_profiles.brand_name END,
                 updated_at=excluded.updated_at
             """,
             (
@@ -684,6 +695,7 @@ def set_brand_profile(
                 logo_path.strip(),
                 tagline.strip(),
                 cta_text.strip(),
+                brand_name.strip(),
                 now,
             ),
         )
@@ -697,11 +709,17 @@ def set_brand_profile(
 def get_brand_profile(memory: MemoryStore, client_id: int) -> dict[str, Any] | None:
     """Fetch a client's brand profile if configured."""
     ensure_agency_tables(memory)
+    _ensure_brand_name_column(memory)
     with memory._lock:
         row = memory._conn.execute(
             "SELECT * FROM client_brand_profiles WHERE client_id = ?", (client_id,)
         ).fetchone()
-    return dict(row) if row else None
+        out = dict(row) if row else None
+        if out is not None and not (out.get("brand_name") or "").strip():
+            crow = memory._conn.execute("SELECT name FROM clients WHERE id = ?", (client_id,)).fetchone()
+            if crow and crow[0]:
+                out["brand_name"] = str(crow[0])
+    return out
 
 
 def attach_project_media(

@@ -321,6 +321,24 @@ def _run_creative_qc(
             duplicate_penalty += min(30, len(dup_headline_pairs) * 15)
             hard_fail = True
 
+        # CTA grammar gate: "TRY <verb> TODAY" (e.g. "TRY MEET TODAY") or a CTA that repeats a verb
+        cta_bad: list[str] = []
+        _verbs = {"MEET", "ORDER", "TRY", "SHOP", "BUY", "GET", "VISIT", "TASTE", "DISCOVER"}
+        for s_ in scenes:
+            bm = (s_.visual_audit or {}).get("brand_meta") or {}
+            texts_ = [str(bm.get("rendered_headline") or ""), str(bm.get("cta_text") or "")]
+            for tx in texts_:
+                w = re.findall(r"[A-Z']+", tx.upper())
+                for k in range(len(w) - 1):
+                    if w[k] in {"TRY", "ORDER", "SHOP"} and w[k + 1] in _verbs:
+                        cta_bad.append(f"S{s_.index} '{tx.strip()}'")
+                        break
+        metrics["cta_grammar_issues"] = cta_bad
+        if cta_bad:
+            issues.append("CTA headline grammar error: " + "; ".join(cta_bad[:3]))
+            score -= 15
+            hard_fail = True
+
         # Check consecutive identical brand illustration templates
         consec_illus = [
             f"S{brand_illus_seq[i][0]}&S{brand_illus_seq[i + 1][0]}({brand_illus_seq[i][1]})"
@@ -431,7 +449,7 @@ def _run_creative_qc(
         for s in scenes:
             audit = s.visual_audit or {}
             src_t = str(audit.get("source") or "")
-            if src_t in ("brand_graphics", "archival_editorial", "procedural", "procedural_fallback") or src_t.startswith("client_footage"):
+            if src_t in ("brand_graphics", "archival_editorial", "procedural", "procedural_fallback", "finance_graphics") or src_t.startswith("client_footage"):
                 continue
             skey = str(audit.get("source_key") or "").strip()
             if not skey and (audit.get("url") or s.source_credit):
@@ -503,6 +521,59 @@ def _run_creative_qc(
             visual_relevance_score = max(0, visual_relevance_score - 18 * len(domain_conflicts))
             metrics["visual_relevance_score"] = visual_relevance_score
             score -= min(40, 18 * len(domain_conflicts))
+            hard_fail = True
+
+        # 5b4. Subject/era relevance gate for archival scenes + card-only / off-topic share
+        story_all = (title or "") + " " + (script_text or "") + " " + " ".join(s.narration for s in scenes)
+        try:
+            from aico.video.subject import archival_subject_reject, subject_candidates, domain_conflict as _dc
+            _ents = subject_candidates(story_all)
+        except Exception:
+            archival_subject_reject = None
+        off_topic: list[str] = []
+        card_like = 0
+        real_photos = 0
+        if archival_subject_reject is not None:
+            for s in scenes:
+                au = s.visual_audit or {}
+                src = str(au.get("source") or "")
+                if src in ("archival_editorial", "brand_graphics") or ("card" in src and src != "finance_graphics"):
+                    card_like += 1
+                    continue
+                meta_txt = " ".join(str(au.get(k) or "") for k in ("source_title", "depicted", "credit")) + " " + str(s.source_credit or "")
+                if not meta_txt.strip():
+                    continue
+                real_photos += 1
+                reason = None
+                if any(w in story_all.lower() for w in ("mary celeste", "brigantine", "alcatraz", "prison", "1872", "1962")):
+                    reason = archival_subject_reject(story_all, meta_txt, _ents)
+                else:
+                    c = _dc(story_all, meta_txt)
+                    if c:
+                        reason = f"domain_conflict:{c}"
+                    elif any(w in story_all.lower() for w in ("plant", "photosynthesis", "chlorophyll", "leaf", "leaves")):
+                        lowm = meta_txt.lower()
+                        if not any(k in lowm for k in ("plant", "leaf", "leaves", "blätter", "blatter", "photosynth", "chloroph", "tree", "flower", "seedling", "botan", "nelumbo", "kapuzinerkresse")):
+                            reason = "no_plant_subject"
+                if reason:
+                    off_topic.append(f"S{s.index} {reason} ({meta_txt.strip()[:60]})")
+        metrics["off_topic_scenes"] = off_topic
+        if off_topic:
+            issues.append("off-topic or loosely related visual(s): " + "; ".join(off_topic[:4]))
+            visual_relevance_score = max(0, visual_relevance_score - 15 * len(off_topic))
+            metrics["visual_relevance_score"] = visual_relevance_score
+            score -= min(45, 15 * len(off_topic))
+            hard_fail = True
+        n_sc = max(1, len(scenes))
+        metrics["card_like_ratio"] = round(card_like / n_sc, 3)
+        _finance = any(
+            str((s.visual_audit or {}).get("source")) == "finance_graphics"
+            or any(k in str((s.visual_audit or {}).get("depicted") or "").lower() for k in ("chart", "compound", "stat"))
+            for s in scenes
+        )
+        if len(scenes) >= 3 and card_like / n_sc > 0.5 and not is_promo and not _finance:
+            issues.append(f"card-heavy video: {card_like}/{len(scenes)} scenes are text/graphic cards (> 50%)")
+            score -= 25
             hard_fail = True
 
         # 5c. Client-footage real-footage share gate (>=70% real footage, graphics <=30% screen time)
@@ -602,7 +673,7 @@ def _run_creative_qc(
                 score -= min(25, (75 - sub_res["score"]) // 2 + 5)
 
     # 10. Documentary editorial card ratio cap (prevent slideshow documentaries: target <=25% cards)
-    if scenes and not is_promo and len(scenes) >= 6:
+    if scenes and not is_promo and len(scenes) >= 3:
         ed_ratio = round(editorial_card_count / float(len(scenes)), 3)
         metrics["editorial_card_ratio"] = ed_ratio
         if ed_ratio > 0.30:
@@ -968,6 +1039,8 @@ def audit_graphic_text_layout(
     texts: list[dict[str, Any]],
     boxes: list[dict[str, Any]] | None = None,
     *,
+    lines: list[dict[str, Any]] | None = None,
+    min_text_gap: float = 14.0,
     frame_width: int = 1080,
     frame_height: int = 1920,
     safe_margin_pct: float = 4.0,
@@ -1035,6 +1108,40 @@ def audit_graphic_text_layout(
                 )
     box_violations.extend(box_crossings)
 
+    # Text crossing chart elements (axes, gridlines, divider rules, plotted-line bounding boxes)
+    element_crossings: list[str] = []
+    for t in texts:
+        x0, y0, x1, y1 = t["bbox"]
+        for ln in lines or []:
+            if ln.get("graphic") != t.get("graphic"):
+                continue
+            lx0, ly0, lx1, ly1 = ln["bbox"]
+            ix = min(x1, lx1) - max(x0, lx0)
+            iy = min(y1, ly1) - max(y0, ly0)
+            if ix > overlap_tol and iy > 0.5:
+                element_crossings.append(
+                    f"{t.get('graphic')}: '{str(t.get('text'))[:40]}' bbox y {y0:.0f}-{y1:.0f} crosses a chart line/rule at y {ly0:.0f}-{ly1:.0f}"
+                )
+    # Crowded stacked labels: same graphic, horizontally overlapping, vertical gap below min_text_gap
+    crowded: list[str] = []
+    for i in range(len(texts)):
+        for j in range(i + 1, len(texts)):
+            a_, b_ = texts[i], texts[j]
+            if a_.get("graphic") != b_.get("graphic"):
+                continue
+            ax0, ay0, ax1, ay1 = a_["bbox"]
+            bx0, by0, bx1, by1 = b_["bbox"]
+            if min(ax1, bx1) - max(ax0, bx0) <= 20.0:
+                continue
+            # Stacked lines of one wrapped paragraph share the same font and left edge: normal leading.
+            if a_.get("size_px") == b_.get("size_px") and abs(ax0 - bx0) <= 3 and a_.get("role") == b_.get("role"):
+                continue
+            gap = max(ay0, by0) - min(ay1, by1)
+            if 0 <= gap < min_text_gap:
+                crowded.append(
+                    f"{a_.get('graphic')}: '{str(a_.get('text'))[:30]}' and '{str(b_.get('text'))[:30]}' are crowded ({gap:.0f}px gap < {min_text_gap:.0f}px)"
+                )
+
     for i in range(len(texts)):
         for j in range(i + 1, len(texts)):
             a, b = texts[i], texts[j]
@@ -1048,6 +1155,8 @@ def audit_graphic_text_layout(
                 overlaps.append(
                     f"{a.get('graphic')}: '{str(a.get('text'))[:30]}' overlaps '{str(b.get('text'))[:30]}'"
                 )
+    box_violations.extend(element_crossings)
+    overlaps.extend(crowded)
     issues = margin_violations + box_violations + overlaps
     return {
         "graphic_layout_gate_passed": not issues and bool(texts),

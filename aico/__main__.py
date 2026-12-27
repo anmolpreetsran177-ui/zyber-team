@@ -77,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     vclip.add_argument("--job-id", type=int, default=0)
     vclip.add_argument("--send-telegram", action="store_true")
     vclip.add_argument("--chat-id", type=int, default=0)
+    vclip.add_argument("--genre", default="podcast_clip", help="Genre preset applied to clips (default podcast_clip)")
 
     sub.add_parser("video-status", help="Show latest video job status")
     sub.add_parser("video-queue", help="List recent video jobs")
@@ -252,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
 
             company = Company(settings)
             cfg = load_video_settings(company.memory)
+            from aico.video.genres import apply_genre_preset
+            cfg, _clip_preset = apply_genre_preset(cfg, getattr(args, "genre", "podcast_clip") or "podcast_clip", keep_duration=True)
             src = args.source.strip()
             job_id = args.job_id
             if not job_id:

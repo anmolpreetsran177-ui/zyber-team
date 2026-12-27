@@ -143,7 +143,9 @@ def extract_brand_profile(topic: str, scenes: list[Scene] | None = None) -> Bran
         brand_name = " ".join(clean.split()[:3]) or "BRAND STUDIO"
 
     brand_upper = brand_name.upper()[:28]
-    short_mark = brand_upper.split()[0][:10]
+    _skip = {"MEET", "THE", "TRY", "ORDER", "SHOP"}
+    _words = [w for w in brand_upper.split() if w not in _skip] or brand_upper.split()
+    short_mark = (_words[0] if _words else brand_upper)[:12]
 
     if any(w in low for w in ("coffee", "brew", "espresso", "roast", "cafe", "latte", "beans")):
         return BrandProfile(
@@ -276,7 +278,11 @@ def _extract_scene_headline(
     low = narr.lower()
 
     if illus == "cta":
-        hl = _trim_words(f"TRY {profile.short_mark} TODAY", 24)
+        # Use the stored CTA text when present; otherwise a grammatical "TRY <BRAND> TODAY".
+        if profile.cta_text:
+            hl = _trim_words(profile.cta_text.upper(), 24)
+        else:
+            hl = _trim_words(f"TRY {profile.short_mark} TODAY", 24)
         if hl in used:
             hl = _trim_words(f"ORDER {profile.short_mark} NOW", 24)
         return hl, "LIMITED LAUNCH OFFER"

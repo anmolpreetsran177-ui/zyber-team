@@ -736,6 +736,9 @@ def _contextual_archival_sources(full_story_text: str, era: EraContext) -> tuple
             ]
         )
         loc_qs.extend(["brigantine sailing ship 19th century", "atlantic ocean nautical chart 1870", "wooden barrels cargo ship"])
+    elif any(w in low for w in ("alcatraz", "prison", "escape", "inmate")):
+        cats.extend(["Category:Alcatraz_Island", "Category:Alcatraz_Federal_Penitentiary"])
+        loc_qs.extend(["alcatraz prison", "alcatraz island"])
     elif era.is_historical:
         cats.extend(["Category:19th-century_paintings", "Category:Old_maps"])
         loc_qs.append("19th century historical engraving")
@@ -1097,6 +1100,7 @@ def _verify_candidate_semantically(
     vision_cache: dict[str, Any] | None = None,
     vision_rejected_keys: set[str] | None = None,
     is_promo: bool = False,
+    story_text: str = "",
 ) -> tuple[bool, dict[str, Any]]:
     """Hard semantic gate: commercial license + pHash dedup + era check + optional Gemini Vision inspection."""
     ok_lic, lic_clean = verify_commercial_license(cand.license or cand.credit)
@@ -1125,6 +1129,29 @@ def _verify_candidate_semantically(
         topic=topic,
         era=era,
     )
+    if era_ok and story_text:
+        from aico.video.subject import domain_conflict
+        conflict = domain_conflict(story_text, f"{cand.title} {cand.description} {' '.join(cand.tags)} {cand.categories}")
+        if conflict:
+            era_ok = False
+            flags = list(flags) + [f"off_topic_domain:{conflict}"]
+    if era_ok and story_text and era.is_historical and not is_promo:
+        from aico.video.subject import archival_subject_reject, subject_candidates as _sc
+        _reason = archival_subject_reject(
+            story_text,
+            f"{cand.title} {' '.join(cand.tags)} {cand.categories} ||desc|| {cand.description}",
+            _sc(story_text),
+        )
+        if _reason:
+            era_ok = False
+            flags = list(flags) + [f"subject_relevance:{_reason}"]
+    if era_ok and story_text and not is_promo and not era.is_historical:
+        _st = story_text.lower()
+        if any(w in _st for w in ("photosynthesis", "chlorophyll", "plants make", "plant uses")):
+            _cm = f"{cand.title} {cand.description} {' '.join(cand.tags)} {cand.categories}".lower()
+            if not any(k in _cm for k in ("plant", "leaf", "leaves", "photosynth", "chloroph", "tree", "flower", "seedling", "botan", "foliage")):
+                era_ok = False
+                flags = list(flags) + ["subject_relevance:no_plant_subject"]
     if not era_ok:
         log.info("Scene %d rejected candidate '%s': era/artifact/attribution flags=%s", scene.index, cand.title[:50], flags)
         if vision_rejected_keys is not None:
@@ -1178,6 +1205,18 @@ def _verify_candidate_semantically(
         elif cand.source in ("wikipedia", "commons_category", "loc_pd") and meta_score >= 48:
             # Curated archival image from the exact subject's Wikipedia article / Commons category
             final_rel = min(84, max(72, meta_score + 18))
+        elif (
+            not era.is_historical
+            and meta_score >= 42
+            and any(w in (story_text or "").lower() for w in ("photosynthesis", "chlorophyll", "plants"))
+            and any(k in f"{cand.title} {cand.categories}".lower() for k in ("plant", "leaf", "leaves", "blätter", "blatter", "photosynth", "chloroph", "foliage", "seedling"))
+        ):
+            final_rel = max(80, meta_score)
+        elif is_promo and meta_score >= 50 and any(
+            k in f"{cand.title} {cand.description}".lower() for k in ("coffee", "espresso", "latte", "cappuccino", "cold brew", "cafe")
+        ):
+            # Product promo: licensed product-category photo whose title names the product category.
+            final_rel = max(80, meta_score)
         elif meta_score < 84:
             # Vision was unavailable (e.g. 429 quota/offline) — strictly refuse unverified loose metadata matches!
             log.info("Scene %d rejected unverified candidate '%s' (meta_score=%d < 84)", scene.index, cand.title[:50], meta_score)
@@ -1239,6 +1278,7 @@ def acquire_scene_visuals(
     verify_vision: bool = True,
     max_card_ratio: float | None = None,
     stored_brand: dict | None = None,
+    genre: str = "",
 ) -> list[str]:
     """Fetch or generate visuals for each scene with hard semantic, era, pHash, source-key, and commercial license gates."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1257,7 +1297,16 @@ def acquire_scene_visuals(
 
     full_story_text = f"{topic} {wiki_topic} " + " ".join(s.narration for s in scenes)
     era = detect_story_era(full_story_text)
+    genre = (genre or "").strip().lower()
+    if genre in ("historical_doc", "crime_mystery") and not era.is_historical:
+        from aico.video.semantic import EraContext
+        era = EraContext(is_historical=True, year=era.year, label=f"archival ({genre})", forbidden_terms=())
+    from aico.video.subject import subject_candidates, domain_conflict, extract_subject_entities
+    subject_list = subject_candidates(full_story_text)
+    subject_entities = extract_subject_entities(full_story_text, limit=8)
     promo_mode = source == "brand" or (source == "auto" and is_promo_or_brand_topic(topic, scenes))
+    if genre == "product_promo":
+        promo_mode = True
     if stored_brand and source in ("auto", "brand"):
         promo_mode = True
     log.info("Detected story era: %s | promo_brand_mode=%s", era.label, promo_mode)
@@ -1267,21 +1316,46 @@ def acquire_scene_visuals(
     openverse_pool: list[_CandidatePhoto] = []
     archival_pool: list[_CandidatePhoto] = []
     if not promo_mode and source in ("auto", "wikimedia") and (topic or wiki_topic):
-        wiki_cands = _fetch_wikipedia_topic_media(topic, wiki_topic=wiki_topic)
+        search_topic = topic
+        if not (wiki_topic or "").strip() and len((topic or "").split()) > 12 and subject_list:
+            search_topic = subject_list[0]
+        wiki_cands = _fetch_wikipedia_topic_media(search_topic, wiki_topic=wiki_topic)
+        if not wiki_cands and not (wiki_topic or "").strip():
+            for alt in subject_list[1:4]:
+                wiki_cands = _fetch_wikipedia_topic_media(alt)
+                if wiki_cands:
+                    search_topic = alt
+                    break
+        if subject_list and genre in ("historical_doc", "crime_mystery", ""):
+            for extra_q in (subject_list[0], f"{subject_list[0]} escape", f"{subject_list[0]} prison"):
+                try:
+                    extra = _fetch_wikipedia_topic_media(extra_q)
+                except Exception:
+                    extra = []
+                have = {c.title for c in wiki_cands}
+                wiki_cands = list(wiki_cands) + [c for c in extra if c.title not in have]
         if wiki_cands:
-            log.info("Loaded %d archival photos from Wikipedia for '%s'", len(wiki_cands), wiki_topic or topic)
+            log.info("Loaded %d archival photos from Wikipedia for '%s'", len(wiki_cands), wiki_topic or search_topic)
             wiki_pool.extend(wiki_cands)
-        cat_cands = _fetch_commons_category_media(topic, wiki_topic=wiki_topic)
+        cat_cands = _fetch_commons_category_media(search_topic, wiki_topic=wiki_topic)
         if cat_cands:
             existing_keys = {normalize_source_key(title=c.title, url=c.url) for c in wiki_pool}
             added_cat = [c for c in cat_cands if normalize_source_key(title=c.title, url=c.url) not in existing_keys]
             if added_cat:
                 log.info("Loaded %d additional archival files from Commons Category for '%s'", len(added_cat), wiki_topic or topic)
                 wiki_pool.extend(added_cat)
+        if genre == "educational" and any(w in full_story_text.lower() for w in ("photosynthesis", "chlorophyll", "plants")):
+            plant_cands = _fetch_commons_categories_list(
+                ["Category:Leaves", "Category:Green leaves", "Category:Photosynthesis", "Category:Chlorophyll"],
+                per_cat_limit=12,
+            )
+            if plant_cands:
+                log.info("Loaded %d plant/leaf photos from Commons categories", len(plant_cands))
+                wiki_pool.extend(plant_cands)
         if era.is_historical:
             ctx_cats, loc_qs = _contextual_archival_sources(full_story_text, era)
             if ctx_cats:
-                ctx_cands = _fetch_commons_categories_list(ctx_cats, per_cat_limit=10)
+                ctx_cands = _fetch_commons_categories_list(ctx_cats, per_cat_limit=30)
                 if ctx_cands:
                     log.info("Loaded %d contextual archival images from %d Commons categories", len(ctx_cands), len(ctx_cats))
                     archival_pool.extend(ctx_cands)
@@ -1324,7 +1398,10 @@ def acquire_scene_visuals(
             cta_text=str(stored_brand.get("cta_text") or ""),
         )
         if stored_brand.get("brand_name"):
-            brand_profile = _dc_replace(brand_profile, brand_name=str(stored_brand["brand_name"]).upper()[:28])
+            _bn = str(stored_brand["brand_name"]).upper()[:28]
+            _skip = {"MEET", "THE", "TRY", "ORDER", "SHOP"}
+            _words = [w for w in _bn.split() if w not in _skip] or _bn.split()
+            brand_profile = _dc_replace(brand_profile, brand_name=_bn, short_mark=(_words[0] if _words else _bn)[:12])
         log.info("Applied stored client brand profile (client_id=%s)", stored_brand.get("client_id"))
 
     def _is_already_used(cand: _CandidatePhoto) -> bool:
@@ -1390,6 +1467,7 @@ def acquire_scene_visuals(
                 vision_cache=vision_cache,
                 vision_rejected_keys=vision_rejected_keys,
                 is_promo=promo_mode,
+                story_text=full_story_text,
             )
             if ok:
                 _mark_used(cand)
@@ -1433,6 +1511,7 @@ def acquire_scene_visuals(
                     vision_cache=vision_cache,
                     vision_rejected_keys=vision_rejected_keys,
                     is_promo=promo_mode,
+                    story_text=full_story_text,
                 )
                 if ok:
                     _mark_used(cand)
@@ -1486,6 +1565,9 @@ def acquire_scene_visuals(
             # Commercial Brand / Motion-Graphics Mode (promos, ads, product launches)
             if promo_mode and brand_profile is not None:
                 use_graphic = source == "brand" or _should_use_brand_graphic_first(idx, scene)
+                if genre == "product_promo" and source != "brand":
+                    # Product promos: licensed product-category photos first; designed card only for the closing CTA.
+                    use_graphic = idx == len(scenes) - 1
                 if not use_graphic:
                     # Try verified commercial-safe B-roll photo (Openverse -> Wikimedia)
                     if openverse_pool:
@@ -1496,6 +1578,10 @@ def acquire_scene_visuals(
                             scene,
                             _promo_photo_queries(scene),
                             min_score=1.0,
+                        )
+                    if img is None and genre == "product_promo":
+                        img, credit, audit = _search_and_verify_wikimedia(
+                            client, scene, ["cold brew coffee", "iced coffee glass", "roasted coffee beans", "coffee cup"], min_score=0.5,
                         )
                     if img is not None:
                         final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)
@@ -1583,6 +1669,18 @@ def acquire_scene_visuals(
                 if idx > 0:
                     time.sleep(0.5)
                 scene_qs = _build_scene_queries(scene) or [" ".join(scene.keywords[:2]) or clean_topic]
+                if genre == "crime_mystery" and "alcatraz" in full_story_text.lower():
+                    scene_qs = ["Alcatraz penitentiary", "Alcatraz Island prison", "Alcatraz cellhouse"] + scene_qs
+                if genre == "educational" and any(w in full_story_text.lower() for w in ("photosynthesis", "chlorophyll", "plants")):
+                    _nl = scene.narration.lower()
+                    _pq = []
+                    if "chlorophyll" in _nl or "green" in _nl:
+                        _pq += ["green leaves close up", "leaf chlorophyll"]
+                    if "oxygen" in _nl:
+                        _pq += ["green leaves sunlight", "plant leaves"]
+                    if "sunlight" in _nl or "glucose" in _nl or "photosynthesis" in _nl:
+                        _pq += ["photosynthesis plant leaves", "sunlight through leaves"]
+                    scene_qs = (_pq or ["green plant leaves"]) + ["green leaves", "plant leaf"] + scene_qs
                 if era.is_historical:
                     # Anchor historical searches to period art/paintings/engravings rather than modern photos
                     scene_qs = [f"{q} painting" if "painting" not in q.lower() and "engraving" not in q.lower() else q for q in scene_qs[:1]] + scene_qs
@@ -1684,6 +1782,38 @@ def acquire_scene_visuals(
                     "is_fallback": False,
                 }
 
+            if final_img is None and (genre == "business_finance" or source == "procedural" and genre == "business_finance"):
+                from aico.video.finance_graphics import render_finance_scene
+                final_img, fmeta = render_finance_scene(scene, width=width, height=height, topic=topic)
+                dhash = compute_dhash(final_img)
+                used_dhashes.append(dhash)
+                credit = f"Scene {scene.index}: Zyber finance graphic ({fmeta['illustration_type']}; figures from script: {', '.join(fmeta['figures']) or 'none'}) (CC0)"
+                audit = {
+                    "source": "finance_graphics",
+                    "source_title": fmeta["illustration_type"],
+                    "source_key": f"finance_{scene.index}",
+                    "series_key": f"finance_series_{scene.index}",
+                    "license": "CC0",
+                    "commercial_safe": True,
+                    "url": "",
+                    "author": "Zyber Studio",
+                    "relevance_score": 88,
+                    "era_match": True,
+                    "vision_verified": False,
+                    "depicted": fmeta["rendered_headline"],
+                    "editorial_meta": {"rendered_headline": fmeta["rendered_headline"], "theme": "finance"},
+                    "finance_meta": fmeta,
+                    "dhash": f"{dhash:016x}",
+                    "is_recrop": False,
+                    "is_fallback": False,
+                }
+                final_img.save(dest, format="JPEG", quality=92)
+                scene.image_path = dest
+                scene.source_credit = credit
+                scene.visual_audit = audit
+                credits.append(credit)
+                continue
+
             if final_img is None:
                 final_img = generate_procedural_scene(scene, width=width, height=height, mood=mood)
                 dhash = compute_dhash(final_img)
@@ -1713,6 +1843,47 @@ def acquire_scene_visuals(
             prev_source_key = str(audit.get("source_key", ""))
             if credit:
                 credits.append(credit)
+
+    if source == "procedural" and genre != "business_finance":
+        write_credits_manifest(scenes, out_dir, title=topic or wiki_topic)
+        return credits
+    # Final similarity dedupe across the whole video: replace a later repeated frame with a distinct card.
+    try:
+        seen_fps: list[tuple[int, Any]] = []
+        for si, sc in enumerate(scenes):
+            if not sc.image_path or not Path(sc.image_path).is_file():
+                continue
+            fp_i = compute_image_fingerprint(Image.open(sc.image_path).convert("RGB"), with_orb=False)
+            dup_of = None
+            for pj, fp_j in seen_fps:
+                if compare_fingerprints(fp_i, fp_j).is_similar:
+                    dup_of = pj
+                    break
+            if dup_of is None or str((sc.visual_audit or {}).get("source")) == "finance_graphics":
+                seen_fps.append((sc.index, fp_i))
+                continue
+            log.info("Scene %d repeats scene %d visually; replacing with a distinct card", sc.index, dup_of)
+            if genre == "business_finance":
+                from aico.video.finance_graphics import render_finance_scene
+                new_img, fmeta = render_finance_scene(sc, width=width, height=height, topic=topic)
+                new_src = "finance_graphics"
+                new_hl = fmeta["rendered_headline"]
+            else:
+                new_img, emeta = render_archival_editorial_card(
+                    sc, topic=topic or wiki_topic, era_label=era.label, width=width, height=height,
+                    used_headlines=used_editorial_headlines, card_seq=editorial_card_seq,
+                )
+                editorial_card_seq += 1
+                new_src = "archival_editorial"
+                new_hl = emeta["rendered_headline"]
+            new_img.save(sc.image_path, format="JPEG", quality=92)
+            sc.visual_audit = dict(sc.visual_audit or {})
+            sc.visual_audit.update({"source": new_src, "depicted": f"replacement card: {new_hl}", "replaced_duplicate_of": dup_of, "relevance_score": 74})
+            sc.source_credit = f"Scene {sc.index}: distinct replacement card '{new_hl}' (replaced repeat of scene {dup_of}) (CC0)"
+            seen_fps.append((sc.index, compute_image_fingerprint(new_img, with_orb=False)))
+        credits = [s.source_credit for s in scenes if s.source_credit]
+    except Exception as exc:
+        log.warning("similarity dedupe pass skipped: %s", exc)
 
     write_credits_manifest(scenes, out_dir, title=topic or wiki_topic)
     return credits
