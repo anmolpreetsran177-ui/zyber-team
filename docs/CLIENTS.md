@@ -37,3 +37,21 @@ Creates a self-contained client folder containing:
 
 ## 5. Static Client Dashboard
 `export_dashboard_json()` strips private `contact_handle` fields and writes `docs/dashboard.json`, rendered live by `docs/index.html` on GitHub Pages (`https://anmolpreetsran177-ui.github.io/zyber-team/`).
+
+## 6. Client-Footage Product Workflow & Telegram Production Commands (Phase 3)
+Implemented in `aico/video/footage.py`, `aico/agency/clients.py`, and `aico/telegram_bot.py`:
+- **Per-client Brand Profile** (`client_brand_profiles`): stores `primary_color`, `accent_color`, `bg_color`, `text_color`, `font_family`, `logo_path`, `tagline`, and `cta_text`.
+- **Per-project Media & Versioned Scripts** (`project_media`, `project_scripts`): stores attached client video clips/photos with `ffprobe` metadata, `license_label` (`client-supplied` or verified stand-in open license), author, source URL, and source notes.
+- **Footage Ingest & Smart Reframing** (`aico/video/footage.py`):
+  - Detects shots via FFmpeg scene detection (auto-skipping intro slates on long clips) and filters out blurry, black/underexposed, shaky, and perceptually duplicate shots.
+  - Matches unique shots to script scenes using Gemini Vision (with automatic 429 fallback to filename/metadata/order).
+  - Applies Sobel saliency-centered smart reframing across `9:16`, `1:1`, and `16:9`, limiting graphics accents (CTA end card) to **<=30% of screen time** (>=70% real footage).
+- **Telegram Client Commands**:
+  - `/project_script <project_id> <script>` (or attach a `.txt` document with caption `/project_script <project_id>`)
+  - `/upload_footage <project_id> [notes]` — attach videos/photos sent to the bot to a project (enforces Telegram's **20 MB `getFile` limit** with a clear message)
+  - `/project_media <project_id>` — list attached project media
+  - `/request_video <project_id> [9:16|1:1|16:9] [duration]` — enqueue render & move project to `production`
+  - `/send_preview <project_id> [mp4_path]` — render a low-res watermarked `PREVIEW` MP4, send **only to the allowlisted owner chat**, move to `awaiting_approval`, and create a pending approval gate
+  - `/request_revision <project_id> <notes>` — log revision notes in `revisions` and move to `revisions`
+  - `/approve_final <project_id> <approval_id> [mp4_path]` — enforces approval via `aico/approvals.py` (`ApprovalRequiredError` if unapproved), delivers final MP4 (compresses >50 MB to fit Telegram or sends a free GitHub Actions/Release link fallback), and records in `delivery_history`
+  - `/delivery_history [project_id]` — list approved deliveries

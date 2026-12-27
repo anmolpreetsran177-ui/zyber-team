@@ -831,6 +831,10 @@ def write_credits_manifest(
             "series_key": series_key,
             "is_recrop": bool(audit.get("is_recrop", False)),
             "is_fallback": bool(audit.get("is_fallback", False)),
+            "ownership": str(audit.get("ownership", "") or ""),
+            "source_notes": str(audit.get("source_notes", "") or ""),
+            "shot_id": str(audit.get("shot_id", "") or ""),
+            "time_range": str(audit.get("time_range", "") or ""),
         }
         entries.append(entry)
         safe_tag = "COMMERCIAL-OK" if entry["commercial_safe"] else "REVIEW-LICENSE"

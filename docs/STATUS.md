@@ -1,10 +1,10 @@
 # Zyber Commercial AI Agency — Verified Status & Evidence Ledger
 
 **Updated:** 2026-12-27 (IST)  
-**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`), `backup-before-directive-v1` (`ba85a1a`), `backup-before-directive-p2` (`c2b1736`)  
+**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`), `backup-before-directive-v1` (`ba85a1a`), `backup-before-directive-p2` (`c2b1736`), `backup-before-directive-p3` (`d85bac3`)  
 **Live Dashboard & Portfolio:** https://anmolpreetsran177-ui.github.io/zyber-team/ (HTTP 200 verified)  
 **Budget Spent:** $0.00  
-**Unit Tests:** 107/107 passing locally (`pytest -q`); CI green on `main`.
+**Unit Tests:** 115/115 passing locally (`pytest -q`); CI green on `main`.
 
 ---
 
@@ -77,3 +77,13 @@
 | **Apex Coffee Promo 9:16** | Run `52102987560` — Old QC 99 -> **New QC 28 (FAIL)** (`'a ultra'`, `ADD SPLASH OAT`, repeated `ZERO HARSH CRASH` & `SMOOTH CLEAN ENERGY` pills) | Run `52106194909` — **98/100 (PASS)** (Tech 100, Creative 98, Editorial Lang 100, Visual Rel 82, 0 duplicates, 0 repeated checklist pills, -15.2 LUFS) | Fixed `a/an` agreement & hype phrases in scriptgen; eliminated `ADD SPLASH OAT`; 100% unique checklist pills across cards; 2 real iced-coffee B-roll photos + 10 distinct motion-graphics cards. |
 | **Mary Celeste 16:9 Test** | Not previously rendered | Run `52106199688` — **97/100 (PASS)** (1920x1080, 1/8 editorial card, 7 archival visuals, 0 duplicates, -15.8 LUFS) | Verified full 16:9 landscape layout, nautical-map editorial card, and safe 16:9 caption typography. |
 | **Apex Coffee 1:1 Test** | Not previously rendered | Run `52106204288` — **100/100 (PASS)** (1080x1080, 0 duplicates, 0 repeated pills, -15.3 LUFS) | Verified full 1:1 square layout (`SILKY OAT MILK SWIRL`, `BARISTA IN SECONDS`, real iced-coffee B-roll). |
+
+### Directive Phase 3 (Steps 5 & 6) — Client-Footage Product Workflow & Telegram Production Commands (2026-12-27)
+- **Client-footage pipeline (`aico/video/footage.py`):** ffprobe ingest, FFmpeg scene detection (auto-skipping intro slates), OpenCV sharpness/exposure/motion/shakiness filtering, perceptual deduplication, Gemini Vision shot matching with 429 fallback, Sobel saliency smart reframing (`9:16`, `1:1`, `16:9`), client brand profile + logo badge + CTA end card (<=30% graphics screen time).
+- **QC gates (`aico/video/qc.py`):** mandatory `footage_share_time >= 0.70` (<=30% graphics), shot-ID and overlapping-segment repeat blocking, and `client-supplied` / stand-in license ownership verification.
+- **Telegram client workflow (`aico/telegram_bot.py`, `aico/agency/clients.py`):** `/project_script`, `/upload_footage` (enforces 20 MB `getFile` cap), `/project_media`, `/request_video`, `/send_preview` (watermarked low-res PREVIEW, owner chat only), `/request_revision`, `/approve_final` (enforces `aico/approvals.py` gate + >50 MB compression/link fallback), `/delivery_history`.
+- **Verified Stand-In Client-Footage Demo (`RoastCraft Specialty Coffee` — using openly licensed Wikimedia Commons coffee clips in place of client footage):**
+  - `9:16` (`demo4_product_footage_promo.mp4`): 35.6s, 23.84 MB, **QC 100/100 PASS**, **87.8% real footage** (8/9 scenes), 12.2% CTA card, 0 repeats.
+  - `1:1` (`test_1x1_product_footage_promo.mp4`): 35.6s, 15.63 MB, **QC 100/100 PASS**, 87.8% real footage.
+  - `16:9` (`test_16x9_product_footage_promo.mp4`): 35.6s, 24.67 MB, **QC 100/100 PASS**, 87.8% real footage.
+  - Live watermarked Telegram preview sent to owner chat `5430983955` (`ok: true`, `message_id: 22`, 2.67 MB).

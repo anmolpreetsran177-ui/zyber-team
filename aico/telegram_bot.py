@@ -35,6 +35,16 @@ HELP_TEXT = """Zyber Team control bot
 /video_status — latest video job status and QC report
 /video_queue — recent video production jobs
 /video_settings [key value] — view or change voice, duration, caption_style, visual_source
+/client_new <name> | <industry> | [package] | [platforms] — onboard client & create project
+/projects — list agency projects
+/project_script <project_id> <script> — upload/save a script for a project
+/upload_footage <project_id> [notes] — attach a video/photo (<=20MB) to a project
+/project_media <project_id> — list footage attached to a project
+/request_video <project_id> [9:16|1:1|16:9] [40s] — request a product video render
+/send_preview <project_id> [mp4_path] — send watermarked low-res PREVIEW to owner chat
+/request_revision <project_id> <notes> — log revision notes and move project to revisions
+/approve_final <project_id> <approval_id> [mp4_path] — approve gate & deliver final video
+/delivery_history [project_id] — list approved deliveries
 /tasks — list recent tasks
 /status — company status
 /memory [query] — show or search shared memory
@@ -112,22 +122,32 @@ class TelegramBot:
         chat = message.get("chat") or {}
         user = message.get("from") or {}
         text = (message.get("text") or message.get("caption") or "").strip()
-        video_obj = message.get("video") or (
-            message.get("document") if str((message.get("document") or {}).get("mime_type", "")).startswith("video/") else None
-        )
+        doc_obj = message.get("document")
+        doc_mime = str((doc_obj or {}).get("mime_type", ""))
+        video_obj = message.get("video") or (doc_obj if doc_mime.startswith("video/") else None)
+        photo_list = message.get("photo") or []
+        photo_obj = (photo_list[-1] if photo_list else None) or (doc_obj if doc_mime.startswith("image/") else None)
+        script_doc = doc_obj if (doc_obj and (doc_mime.startswith("text/") or str(doc_obj.get("file_name", "")).lower().endswith(".txt"))) else None
         chat_id = chat.get("id")
         user_id = user.get("id")
-        if not chat_id or (not text and not video_obj):
+        if not chat_id or (not text and not video_obj and not photo_obj and not script_doc):
             return None
         if user_id not in self.allowed:
             self.send(chat_id, "Access denied. This bot only answers its owner.")
             log.warning("rejected telegram user %s", user_id)
             return "denied"
         try:
-            if video_obj and (not text or text.lower().startswith("/clipvideo")):
+            self._current_chat_id = chat_id
+            low = text.lower()
+            if (video_obj or photo_obj) and low.startswith("/upload_footage"):
+                m_obj = video_obj or photo_obj
+                m_type = "video" if video_obj else "photo"
+                reply = self._handle_uploaded_footage(chat_id, m_obj, m_type, text)
+            elif script_doc and low.startswith("/project_script"):
+                reply = self._handle_uploaded_script_doc(chat_id, script_doc, text)
+            elif video_obj and (not text or low.startswith("/clipvideo")):
                 reply = self._handle_uploaded_video(chat_id, video_obj)
             else:
-                self._current_chat_id = chat_id
                 reply = self.dispatch(text)
         except Exception as exc:  # noqa: BLE001
             log.exception("telegram command failed: %s", exc)
@@ -183,6 +203,22 @@ class TelegramBot:
             return self._resolve_approval(arg, "approved")
         if cmd == "/reject":
             return self._resolve_approval(arg, "rejected")
+        if cmd == "/project_script":
+            return self._project_script(arg)
+        if cmd == "/upload_footage":
+            return self._upload_footage_help(arg)
+        if cmd == "/project_media":
+            return self._project_media(arg)
+        if cmd == "/request_video":
+            return self._request_video(arg, chat_id=chat_id)
+        if cmd == "/send_preview":
+            return self._send_preview(arg, chat_id=chat_id)
+        if cmd == "/request_revision":
+            return self._request_revision(arg)
+        if cmd == "/approve_final":
+            return self._approve_final(arg, chat_id=chat_id)
+        if cmd == "/delivery_history":
+            return self._delivery_history(arg)
         if cmd == "/goal":
             try:
                 cleaned = validate_goal(arg, self.company.settings.max_goal_chars)
@@ -534,6 +570,392 @@ class TelegramBot:
         note = parts[1].strip() if len(parts) > 1 else ""
         req = resolve_approval(self.company.memory, aid, decision=decision, decided_by="owner", note=note)
         return f"Approval #{req.id} ({req.category}: {req.action_type}) marked {req.status.upper()}."
+
+    def deliver_video_with_fallback(
+        self,
+        chat_id: int,
+        video_path: Path,
+        *,
+        caption: str = "",
+        artifact_url: str = "",
+        release_url: str = "",
+    ) -> dict[str, Any]:
+        """Deliver MP4 via Telegram sendVideo (<=50MB), compressing if >50MB or falling back to a free link."""
+        if not video_path.is_file():
+            raise FileNotFoundError(f"Video file not found: {video_path}")
+        size = video_path.stat().st_size
+        limit = 50 * 1024 * 1024
+        if size <= limit:
+            resp = self.send_video(chat_id, video_path, caption=caption)
+            msg_id = (resp.get("result") or {}).get("message_id")
+            return {"ok": bool(resp.get("ok", True)), "method": "telegram", "message_id": msg_id, "size_bytes": size}
+
+        compressed = video_path.with_name(f"{video_path.stem}_tg50mb.mp4")
+        try:
+            from aico.video.footage import compress_video_for_telegram
+
+            compress_video_for_telegram(video_path, compressed, target_mb=46.0)
+            if compressed.is_file() and compressed.stat().st_size <= limit:
+                c_size = compressed.stat().st_size
+                resp = self.send_video(
+                    chat_id,
+                    compressed,
+                    caption=(caption + f" (compressed to {c_size / (1024 * 1024):.1f} MB for Telegram)").strip()[:1024],
+                )
+                msg_id = (resp.get("result") or {}).get("message_id")
+                return {
+                    "ok": bool(resp.get("ok", True)),
+                    "method": "telegram_compressed",
+                    "message_id": msg_id,
+                    "size_bytes": c_size,
+                    "compressed_path": str(compressed),
+                }
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Compression for >50MB Telegram fallback failed: %s", exc)
+
+        repo = os.environ.get("GITHUB_REPOSITORY", "anmolpreetsran177-ui/zyber-team").strip()
+        alt_link = artifact_url or release_url or f"https://github.com/{repo}/actions"
+        mb = size / (1024 * 1024)
+        self.send(
+            chat_id,
+            f"Video '{video_path.name}' is {mb:.1f} MB, which exceeds Telegram's 50 MB upload limit even after compression.\n"
+            f"Download the full-resolution file here instead:\n{alt_link}",
+        )
+        return {"ok": True, "method": "alternative_link", "link": alt_link, "size_bytes": size}
+
+    def _project_script(self, arg: str) -> str:
+        from aico.agency.clients import save_project_script, advance_project_status
+
+        parts = arg.split(None, 1)
+        if len(parts) < 2:
+            return "Usage: /project_script <project_id> <script text> (or upload a .txt file with caption /project_script <project_id>)"
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            return "Project ID must be an integer."
+        try:
+            rec = save_project_script(self.company.memory, pid, parts[1], uploaded_by="telegram_owner")
+            advance_project_status(self.company.memory, pid, "scripts", note=f"Saved script v{rec['version']} via Telegram")
+        except (KeyError, ValueError) as exc:
+            return str(exc)
+        return f"Saved Script v{rec['version']} for Project #{pid} ({len(rec['script_text'])} chars). Stage -> scripts."
+
+    def _handle_uploaded_script_doc(self, chat_id: int, doc_obj: dict[str, Any], caption: str) -> str:
+        from aico.agency.clients import save_project_script, advance_project_status
+
+        parts = caption.split()
+        if len(parts) < 2:
+            return "Usage: attach a .txt file with caption /project_script <project_id>"
+        try:
+            pid = int(parts[1])
+        except ValueError:
+            return "Project ID must be an integer."
+        file_size = int(doc_obj.get("file_size") or 0)
+        if file_size > TELEGRAM_BOT_DOWNLOAD_LIMIT_BYTES:
+            return f"Script file is {file_size / (1024 * 1024):.1f} MB (exceeds Telegram's 20 MB bot download limit)."
+        file_id = str(doc_obj.get("file_id") or "")
+        dest = Path("data/clients") / f"project_{pid}" / "scripts" / (str(doc_obj.get("file_name") or "script.txt"))
+        self.download_file(file_id, dest)
+        text = dest.read_text(encoding="utf-8", errors="replace").strip()
+        rec = save_project_script(self.company.memory, pid, text, uploaded_by="telegram_owner")
+        advance_project_status(self.company.memory, pid, "scripts", note=f"Uploaded script file v{rec['version']}")
+        return f"Uploaded Script v{rec['version']} ({dest.name}, {len(text)} chars) for Project #{pid}. Stage -> scripts."
+
+    def _upload_footage_help(self, arg: str) -> str:
+        if arg.strip():
+            return self._project_media(arg)
+        return (
+            "Attach a video or photo and set the caption to:\n"
+            "/upload_footage <project_id> [source notes]\n"
+            "Note: Telegram bots can download files up to 20 MB via getFile. For larger clips, trim/compress under 20 MB or attach a direct URL."
+        )
+
+    def _handle_uploaded_footage(
+        self,
+        chat_id: int,
+        media_obj: dict[str, Any],
+        media_type: str,
+        caption: str,
+    ) -> str:
+        from aico.agency.clients import attach_project_media, get_project
+
+        parts = caption.split(None, 2)
+        if len(parts) < 2:
+            return "Usage: send a video or photo with caption /upload_footage <project_id> [notes]"
+        try:
+            pid = int(parts[1])
+        except ValueError:
+            return "Project ID must be an integer."
+        if not get_project(self.company.memory, pid):
+            return f"Project #{pid} not found."
+        notes = parts[2].strip() if len(parts) >= 3 else "Client-supplied footage via Telegram"
+
+        file_size = int(media_obj.get("file_size") or 0)
+        if file_size > TELEGRAM_BOT_DOWNLOAD_LIMIT_BYTES:
+            mb = file_size / (1024 * 1024)
+            return (
+                f"Cannot download that {media_type}: it is {mb:.1f} MB, which exceeds Telegram's 20 MB bot getFile limit.\n"
+                "Please trim or compress the clip under 20 MB, or share a direct download link for the project."
+            )
+        file_id = str(media_obj.get("file_id") or "")
+        if not file_id:
+            return "Could not read Telegram file_id from the uploaded attachment."
+
+        default_ext = ".mp4" if media_type == "video" else ".jpg"
+        orig_name = str(media_obj.get("file_name") or f"tg_{media_type}_{file_id[:10]}{default_ext}")
+        dest = Path("data/clients") / f"project_{pid}" / "media" / orig_name
+        self.download_file(file_id, dest)
+        actual_size = dest.stat().st_size if dest.is_file() else file_size
+
+        dur, w, h, fps = 0.0, int(media_obj.get("width") or 0), int(media_obj.get("height") or 0), 30.0
+        try:
+            from aico.video.footage import probe_media
+
+            probed = probe_media(dest)
+            dur, w, h, fps = probed.duration_sec, probed.width, probed.height, probed.fps
+        except Exception:
+            pass
+
+        rec = attach_project_media(
+            self.company.memory,
+            pid,
+            file_path=str(dest),
+            media_type=media_type,
+            original_name=orig_name,
+            file_size_bytes=actual_size,
+            duration_sec=dur,
+            width=w,
+            height=h,
+            fps=fps,
+            license_label="client-supplied",
+            source_notes=notes,
+            uploaded_by="telegram_owner",
+        )
+        return (
+            f"Attached {media_type} Media #{rec['id']} to Project #{pid}: {orig_name} "
+            f"({actual_size / (1024 * 1024):.2f} MB, {w}x{h}, {dur:.1f}s)\n"
+            f"License: client-supplied | Notes: {notes}"
+        )
+
+    def _project_media(self, arg: str) -> str:
+        from aico.agency.clients import list_project_media
+
+        try:
+            pid = int(arg.strip().split()[0])
+        except (IndexError, ValueError):
+            return "Usage: /project_media <project_id>"
+        items = list_project_media(self.company.memory, pid)
+        if not items:
+            return f"No footage attached to Project #{pid} yet. Send a video/photo with caption /upload_footage {pid}."
+        lines = [f"Project #{pid} Media ({len(items)} asset(s)):"]
+        for m in items[:20]:
+            lines.append(
+                f"#{m['id']} [{m['media_type']}] {m['original_name']} "
+                f"({m['width']}x{m['height']}, {m['duration_sec']:.1f}s, {m['license_label']})"
+            )
+        return "\n".join(lines)
+
+    def _request_video(self, arg: str, *, chat_id: int | None = None) -> str:
+        from aico.agency.clients import (
+            get_latest_project_script,
+            get_project,
+            list_project_media,
+            advance_project_status,
+        )
+
+        parts = arg.split()
+        if not parts:
+            return "Usage: /request_video <project_id> [9:16|1:1|16:9] [duration_sec]"
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            return "Project ID must be an integer."
+        proj = get_project(self.company.memory, pid)
+        if not proj:
+            return f"Project #{pid} not found."
+        aspect = parts[1] if len(parts) >= 2 and parts[1] in {"9:16", "1:1", "16:9"} else proj["aspect_ratio"]
+        dur = 40
+        for tok in parts[1:]:
+            if tok.rstrip("s").isdigit():
+                dur = max(15, min(90, int(tok.rstrip("s"))))
+        script_rec = get_latest_project_script(self.company.memory, pid)
+        media = list_project_media(self.company.memory, pid)
+        payload = f"project:{pid}|aspect:{aspect}|{(script_rec['script_text'][:220] if script_rec else proj['title'])}"
+        cfg = load_video_settings(self.company.memory)
+        cfg.duration = dur
+        cfg.aspect_ratio = aspect
+        job = enqueue_video_job(
+            self.company.memory,
+            kind="makevideo",
+            payload=payload,
+            duration=dur,
+            chat_id=chat_id,
+        )
+        advance_project_status(
+            self.company.memory,
+            pid,
+            "production",
+            note=f"Requested video Job #{job['id']} ({aspect}, {dur}s, media={len(media)})",
+        )
+        dispatched, info = dispatch_github_render(job, cfg)
+        if dispatched:
+            update_video_job(self.company.memory, job["id"], status="rendering", workflow_url=info)
+            return (
+                f"Started production Job #{job['id']} for Project #{pid} ({proj['title']}).\n"
+                f"Format: {aspect}, ~{dur}s | Attached footage: {len(media)} | Script: {'v' + str(script_rec['version']) if script_rec else 'auto'}\n"
+                f"Workflow: {info}"
+            )
+        return (
+            f"Queued production Job #{job['id']} for Project #{pid} ({aspect}, ~{dur}s, {len(media)} media asset(s)).\n"
+            "Stage -> production. Ready to render and send preview via /send_preview."
+        )
+
+    def _send_preview(self, arg: str, *, chat_id: int | None = None) -> str:
+        from aico.agency.clients import get_project, advance_project_status
+        from aico.approvals import request_approval
+        from aico.video.footage import generate_preview_video
+
+        parts = arg.split(None, 1)
+        if not parts:
+            return "Usage: /send_preview <project_id> [video_path]"
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            return "Project ID must be an integer."
+        if chat_id is None or chat_id not in self.allowed:
+            return "Preview delivery blocked: previews may only be sent to the allowlisted owner chat."
+        proj = get_project(self.company.memory, pid)
+        if not proj:
+            return f"Project #{pid} not found."
+        src_path = Path(parts[1].strip()) if len(parts) >= 2 else Path(proj["delivery_path"] or "")
+        if not str(src_path) or not src_path.is_file():
+            return f"No rendered video found for Project #{pid}. Pass a valid MP4 path: /send_preview {pid} <path>"
+
+        preview_path = src_path.with_name(f"{src_path.stem}_preview.mp4")
+        generate_preview_video(src_path, preview_path, watermark_text=f"PREVIEW — PROJECT #{pid}")
+        caption = f"PREVIEW ONLY — Project #{pid}: {proj['title']}. Reply /request_revision {pid} <notes> or approve final."
+        delivery = self.deliver_video_with_fallback(chat_id, preview_path, caption=caption)
+        req = request_approval(
+            self.company.memory,
+            category="external_communication",
+            action_type="deliver_client_video",
+            summary=f"Deliver final video for Project #{pid}: {proj['title']}",
+            requested_by="telegram_preview",
+            payload={"project_id": pid, "video_path": str(src_path), "preview_path": str(preview_path)},
+        )
+        advance_project_status(
+            self.company.memory,
+            pid,
+            "awaiting_approval",
+            note=f"Sent watermarked preview (approval #{req.id} pending)",
+        )
+        return (
+            f"Sent watermarked PREVIEW for Project #{pid} to owner chat (method={delivery['method']}, "
+            f"msg_id={delivery.get('message_id')}).\n"
+            f"Created Approval Gate #{req.id} [pending].\n"
+            f"Approve & deliver final: /approve_final {pid} {req.id} {src_path}\n"
+            f"Or request changes: /request_revision {pid} <notes>"
+        )
+
+    def _request_revision(self, arg: str) -> str:
+        from aico.agency.clients import add_revision_request
+
+        parts = arg.split(None, 1)
+        if len(parts) < 2:
+            return "Usage: /request_revision <project_id> <revision notes>"
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            return "Project ID must be an integer."
+        try:
+            rev = add_revision_request(self.company.memory, pid, parts[1], requested_by="telegram_owner")
+        except (KeyError, ValueError) as exc:
+            return str(exc)
+        return (
+            f"Logged Revision Round #{rev['round_num']} for Project #{pid} (status -> revisions).\n"
+            f"Notes: {rev['feedback']}"
+        )
+
+    def _approve_final(self, arg: str, *, chat_id: int | None = None) -> str:
+        from aico.agency.clients import get_project, record_delivery
+        from aico.approvals import ApprovalRequiredError, get_approval, resolve_approval
+
+        parts = arg.split(None, 2)
+        if len(parts) < 2:
+            return "Usage: /approve_final <project_id> <approval_id> [video_path]"
+        try:
+            pid = int(parts[0])
+            aid = int(parts[1])
+        except ValueError:
+            return "Project ID and Approval ID must be integers."
+        proj = get_project(self.company.memory, pid)
+        if not proj:
+            return f"Project #{pid} not found."
+        appr = get_approval(self.company.memory, aid)
+        if appr is None:
+            return f"Final delivery blocked: Approval #{aid} not found."
+        if appr.status == "rejected":
+            return f"Final delivery blocked: Approval #{aid} was rejected."
+        if appr.status == "pending":
+            appr = resolve_approval(
+                self.company.memory,
+                aid,
+                decision="approved",
+                decided_by="telegram_owner",
+                note=f"Approved final delivery for Project #{pid}",
+            )
+
+        src_str = parts[2].strip() if len(parts) >= 3 else str((appr.payload or {}).get("video_path") or proj["delivery_path"] or "")
+        src_path = Path(src_str)
+        if not src_str or not src_path.is_file():
+            return f"Approval #{aid} is approved, but final MP4 was not found at '{src_str}'."
+
+        target_chat = chat_id if (chat_id is not None and chat_id in self.allowed) else next(iter(self.allowed))
+        delivery = self.deliver_video_with_fallback(
+            target_chat,
+            src_path,
+            caption=f"FINAL APPROVED DELIVERY — Project #{pid}: {proj['title']} (Approval #{aid})",
+        )
+        ref = str(delivery.get("message_id") or delivery.get("link") or "")
+        try:
+            rec = record_delivery(
+                self.company.memory,
+                pid,
+                approval_id=aid,
+                file_path=str(src_path),
+                file_size_bytes=int(delivery.get("size_bytes") or src_path.stat().st_size),
+                delivery_method=str(delivery.get("method") or "telegram"),
+                delivery_ref=ref,
+                notes=f"Approved via gate #{aid}",
+            )
+        except ApprovalRequiredError as exc:
+            return str(exc)
+        return (
+            f"Final Delivery #{rec['id']} completed for Project #{pid} (Approval #{aid}).\n"
+            f"Method: {rec['delivery_method']} | Ref: {rec['delivery_ref']} | Stage -> delivered."
+        )
+
+    def _delivery_history(self, arg: str) -> str:
+        from aico.agency.clients import list_delivery_history
+
+        pid: int | None = None
+        if arg.strip():
+            try:
+                pid = int(arg.strip().split()[0])
+            except ValueError:
+                return "Usage: /delivery_history [project_id]"
+        rows = list_delivery_history(self.company.memory, project_id=pid, limit=15)
+        if not rows:
+            scope = f"Project #{pid}" if pid is not None else "any project"
+            return f"No approved deliveries recorded for {scope} yet."
+        lines = ["Approved Delivery History:"]
+        for r in rows:
+            mb = r["file_size_bytes"] / (1024 * 1024)
+            lines.append(
+                f"#{r['id']} Project #{r['project_id']} | Approval #{r['approval_id']} | "
+                f"{r['delivery_method']} ({mb:.1f} MB) | ref={r['delivery_ref']} | {r['delivered_at']}"
+            )
+        return "\n".join(lines)
 
     def _status(self) -> str:
         counts = self.company.memory.counts()

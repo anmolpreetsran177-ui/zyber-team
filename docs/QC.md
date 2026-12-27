@@ -84,3 +84,21 @@ Added in `aico/video/grammar.py`, `aico/video/semantic.py`, `aico/video/editoria
    - Prevents documentaries from becoming text-card slideshows; expands archival sourcing with contextual Wikimedia Commons categories (brigantines, period Atlantic/Azores/Gibraltar maps, barrels, logbooks) and Library of Congress Public Domain prints.
 5. **Era & Vessel-Type Specificity Guard:**
    - Blocks late 3/4-masted full-rigged clippers, modern tall-ship festival replicas, 20th-century ocean-liner interiors, museum display cases with printed wall plaques, and modern Flickr boat photos in pre-1920 historical documentaries.
+
+---
+
+## 5. Client-Footage Product Promo QC Gates (Phase 3)
+When a project uses `client_footage_video` or `client_footage_photo` scenes (`aico/video/footage.py` + `aico/video/qc.py`):
+1. **Real-Footage Share Gate (Mandatory):**
+   - Computes `footage_share_time`, `footage_share_scenes`, and `graphics_share_time`.
+   - Graphics (CTA cards / brand accents) are capped at **<=30% of screen time**; if `footage_share_time < 0.70`, creative QC hard-fails.
+2. **Shot Repeat Gate (Mandatory):**
+   - Rejects duplicate `shot_id` values, overlapping `(source_file, start_sec, end_sec)` time windows, and perceptually similar keyframes via `aico/video/similarity.py`.
+3. **Ownership & License Gate (Mandatory):**
+   - Every footage clip must record `ownership` (`client-supplied` or `client-supplied (stand-in openly licensed)`), `license`, `author`, and `source_notes` in `credits.json` / `credits.txt`.
+
+### Verified Phase 3 Stand-In Client-Footage Demo Results (2026-12-27)
+- **Demo 4 (`RoastCraft Specialty Coffee`, stand-in openly licensed Wikimedia Commons coffee clips):**
+  - `9:16` (`demo4_product_footage_promo.mp4`, 35.6s, 23.84 MB): **100/100 PASS** (tech 100, creative 100, **87.8% real footage screen time** / 8 of 9 scenes, 12.2% branded CTA card, 0 duplicates).
+  - `1:1` (`test_1x1_product_footage_promo.mp4`, 35.6s, 15.63 MB): **100/100 PASS** (87.8% real footage).
+  - `16:9` (`test_16x9_product_footage_promo.mp4`, 35.6s, 24.67 MB): **100/100 PASS** (87.8% real footage).

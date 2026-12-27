@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from aico.approvals import list_approvals
+from aico.approvals import ApprovalRequiredError, get_approval, list_approvals
 from aico.memory import MemoryStore, utcnow
 
 PROJECT_STATUSES = (
@@ -92,6 +92,63 @@ CREATE TABLE IF NOT EXISTS performance_metrics (
     retention_pct REAL NOT NULL DEFAULT 0.0,
     conversions INTEGER NOT NULL DEFAULT 0,
     recorded_at TEXT NOT NULL,
+    FOREIGN KEY(project_id) REFERENCES projects(id)
+);
+
+CREATE TABLE IF NOT EXISTS client_brand_profiles (
+    client_id INTEGER PRIMARY KEY,
+    primary_color TEXT NOT NULL DEFAULT '#1C1410',
+    accent_color TEXT NOT NULL DEFAULT '#D9822B',
+    bg_color TEXT NOT NULL DEFAULT '#120D0A',
+    text_color TEXT NOT NULL DEFAULT '#F8F4EE',
+    font_family TEXT NOT NULL DEFAULT 'DejaVuSans-Bold',
+    logo_path TEXT NOT NULL DEFAULT '',
+    tagline TEXT NOT NULL DEFAULT '',
+    cta_text TEXT NOT NULL DEFAULT 'Order Fresh Today',
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(client_id) REFERENCES clients(id)
+);
+
+CREATE TABLE IF NOT EXISTS project_media (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    media_type TEXT NOT NULL DEFAULT 'video',
+    file_path TEXT NOT NULL,
+    original_name TEXT NOT NULL DEFAULT '',
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    duration_sec REAL NOT NULL DEFAULT 0.0,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    fps REAL NOT NULL DEFAULT 0.0,
+    license_label TEXT NOT NULL DEFAULT 'client-supplied',
+    author TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    source_notes TEXT NOT NULL DEFAULT '',
+    uploaded_by TEXT NOT NULL DEFAULT 'owner',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(project_id) REFERENCES projects(id)
+);
+
+CREATE TABLE IF NOT EXISTS project_scripts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    script_text TEXT NOT NULL,
+    uploaded_by TEXT NOT NULL DEFAULT 'owner',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(project_id) REFERENCES projects(id)
+);
+
+CREATE TABLE IF NOT EXISTS delivery_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    approval_id INTEGER NOT NULL,
+    file_path TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL DEFAULT 0,
+    delivery_method TEXT NOT NULL DEFAULT 'telegram',
+    delivery_ref TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    delivered_at TEXT NOT NULL,
     FOREIGN KEY(project_id) REFERENCES projects(id)
 );
 """
@@ -580,3 +637,260 @@ def export_dashboard_json(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return output_path
+
+
+def set_brand_profile(
+    memory: MemoryStore,
+    client_id: int,
+    *,
+    primary_color: str = "#1C1410",
+    accent_color: str = "#D9822B",
+    bg_color: str = "#120D0A",
+    text_color: str = "#F8F4EE",
+    font_family: str = "DejaVuSans-Bold",
+    logo_path: str = "",
+    tagline: str = "",
+    cta_text: str = "Order Fresh Today",
+) -> dict[str, Any]:
+    """Create or update a client's visual brand profile."""
+    ensure_agency_tables(memory)
+    now = utcnow()
+    with memory._lock:
+        memory._conn.execute(
+            """
+            INSERT INTO client_brand_profiles(
+                client_id, primary_color, accent_color, bg_color, text_color,
+                font_family, logo_path, tagline, cta_text, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(client_id) DO UPDATE SET
+                primary_color=excluded.primary_color,
+                accent_color=excluded.accent_color,
+                bg_color=excluded.bg_color,
+                text_color=excluded.text_color,
+                font_family=excluded.font_family,
+                logo_path=excluded.logo_path,
+                tagline=excluded.tagline,
+                cta_text=excluded.cta_text,
+                updated_at=excluded.updated_at
+            """,
+            (
+                client_id,
+                primary_color.strip(),
+                accent_color.strip(),
+                bg_color.strip(),
+                text_color.strip(),
+                font_family.strip(),
+                logo_path.strip(),
+                tagline.strip(),
+                cta_text.strip(),
+                now,
+            ),
+        )
+        memory._conn.commit()
+        row = memory._conn.execute(
+            "SELECT * FROM client_brand_profiles WHERE client_id = ?", (client_id,)
+        ).fetchone()
+    return dict(row)
+
+
+def get_brand_profile(memory: MemoryStore, client_id: int) -> dict[str, Any] | None:
+    """Fetch a client's brand profile if configured."""
+    ensure_agency_tables(memory)
+    with memory._lock:
+        row = memory._conn.execute(
+            "SELECT * FROM client_brand_profiles WHERE client_id = ?", (client_id,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def attach_project_media(
+    memory: MemoryStore,
+    project_id: int,
+    *,
+    file_path: str,
+    media_type: str = "video",
+    original_name: str = "",
+    file_size_bytes: int = 0,
+    duration_sec: float = 0.0,
+    width: int = 0,
+    height: int = 0,
+    fps: float = 0.0,
+    license_label: str = "client-supplied",
+    author: str = "",
+    source_url: str = "",
+    source_notes: str = "",
+    uploaded_by: str = "owner",
+) -> dict[str, Any]:
+    """Attach a client-supplied (or stand-in licensed) video clip or photo to a project."""
+    ensure_agency_tables(memory)
+    if media_type not in {"video", "photo"}:
+        raise ValueError(f"media_type must be 'video' or 'photo', got '{media_type}'")
+    proj = get_project(memory, project_id)
+    if not proj:
+        raise KeyError(f"Project #{project_id} not found")
+    now = utcnow()
+    with memory._lock:
+        cur = memory._conn.execute(
+            """
+            INSERT INTO project_media(
+                project_id, media_type, file_path, original_name, file_size_bytes,
+                duration_sec, width, height, fps, license_label, author,
+                source_url, source_notes, uploaded_by, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id,
+                media_type,
+                str(file_path),
+                original_name or Path(file_path).name,
+                int(file_size_bytes),
+                float(duration_sec),
+                int(width),
+                int(height),
+                float(fps),
+                license_label.strip() or "client-supplied",
+                author.strip(),
+                source_url.strip(),
+                source_notes.strip(),
+                uploaded_by.strip() or "owner",
+                now,
+            ),
+        )
+        mid = int(cur.lastrowid)
+        memory._conn.commit()
+        row = memory._conn.execute("SELECT * FROM project_media WHERE id = ?", (mid,)).fetchone()
+    return dict(row)
+
+
+def list_project_media(memory: MemoryStore, project_id: int) -> list[dict[str, Any]]:
+    """List all media assets attached to a project."""
+    ensure_agency_tables(memory)
+    with memory._lock:
+        rows = memory._conn.execute(
+            "SELECT * FROM project_media WHERE project_id = ? ORDER BY id ASC",
+            (project_id,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def save_project_script(
+    memory: MemoryStore,
+    project_id: int,
+    script_text: str,
+    *,
+    uploaded_by: str = "owner",
+) -> dict[str, Any]:
+    """Save a versioned script for a client project."""
+    ensure_agency_tables(memory)
+    proj = get_project(memory, project_id)
+    if not proj:
+        raise KeyError(f"Project #{project_id} not found")
+    cleaned = script_text.strip()
+    if not cleaned:
+        raise ValueError("Script text cannot be empty.")
+    now = utcnow()
+    with memory._lock:
+        row_v = memory._conn.execute(
+            "SELECT COALESCE(MAX(version), 0) AS max_v FROM project_scripts WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        next_v = int(row_v["max_v"]) + 1
+        cur = memory._conn.execute(
+            """
+            INSERT INTO project_scripts(project_id, version, script_text, uploaded_by, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (project_id, next_v, cleaned, uploaded_by.strip() or "owner", now),
+        )
+        sid = int(cur.lastrowid)
+        memory._conn.commit()
+        row = memory._conn.execute("SELECT * FROM project_scripts WHERE id = ?", (sid,)).fetchone()
+    return dict(row)
+
+
+def get_latest_project_script(memory: MemoryStore, project_id: int) -> dict[str, Any] | None:
+    """Return the latest saved script for a project, if any."""
+    ensure_agency_tables(memory)
+    with memory._lock:
+        row = memory._conn.execute(
+            "SELECT * FROM project_scripts WHERE project_id = ? ORDER BY version DESC, id DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def record_delivery(
+    memory: MemoryStore,
+    project_id: int,
+    *,
+    approval_id: int,
+    file_path: str,
+    file_size_bytes: int = 0,
+    delivery_method: str = "telegram",
+    delivery_ref: str = "",
+    notes: str = "",
+) -> dict[str, Any]:
+    """Record a final client delivery ONLY after explicit approval through approval_gates."""
+    ensure_agency_tables(memory)
+    proj = get_project(memory, project_id)
+    if not proj:
+        raise KeyError(f"Project #{project_id} not found")
+    approval = get_approval(memory, approval_id)
+    if approval is None or approval.status != "approved":
+        status_label = approval.status if approval else "missing"
+        raise ApprovalRequiredError(
+            f"Final delivery for project #{project_id} is blocked: approval #{approval_id} is '{status_label}' (must be 'approved')."
+        )
+    now = utcnow()
+    with memory._lock:
+        cur = memory._conn.execute(
+            """
+            INSERT INTO delivery_history(
+                project_id, approval_id, file_path, file_size_bytes,
+                delivery_method, delivery_ref, notes, delivered_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id,
+                int(approval_id),
+                str(file_path),
+                int(file_size_bytes),
+                delivery_method.strip() or "telegram",
+                delivery_ref.strip(),
+                notes.strip(),
+                now,
+            ),
+        )
+        did = int(cur.lastrowid)
+        memory._conn.execute(
+            "UPDATE projects SET status = 'delivered', delivery_path = ?, updated_at = ? WHERE id = ?",
+            (str(file_path), now, project_id),
+        )
+        memory._conn.commit()
+        row = memory._conn.execute("SELECT * FROM delivery_history WHERE id = ?", (did,)).fetchone()
+    return dict(row)
+
+
+def list_delivery_history(
+    memory: MemoryStore,
+    *,
+    project_id: int | None = None,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    """List recorded final deliveries, optionally filtered by project_id."""
+    ensure_agency_tables(memory)
+    with memory._lock:
+        if project_id is not None:
+            rows = memory._conn.execute(
+                "SELECT * FROM delivery_history WHERE project_id = ? ORDER BY id DESC LIMIT ?",
+                (project_id, limit),
+            ).fetchall()
+        else:
+            rows = memory._conn.execute(
+                "SELECT * FROM delivery_history ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+    return [dict(r) for r in rows]

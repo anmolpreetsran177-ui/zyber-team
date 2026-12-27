@@ -161,12 +161,17 @@ def _run_creative_qc(
         brand_graphic_count = 0
         editorial_card_count = 0
         photo_visual_count = 0
+        client_footage_count = 0
+        client_footage_duration = 0.0
+        total_scene_duration = 0.0
+        footage_shots_seen: list[tuple[int, str, str, float, float]] = []
         rendered_headlines: list[tuple[int, str]] = []
         brand_illus_seq: list[tuple[int, str]] = []
 
         is_promo = is_promo_or_brand_topic(title or script_text, scenes)
         for s in scenes:
             audit = s.visual_audit or {}
+            total_scene_duration += float(getattr(s, "duration", 3.5) or 3.5)
             rel = int(audit.get("relevance_score", 0)) if audit else 0
             src = str(audit.get("source") or "")
             if src == "brand_graphics":
@@ -180,6 +185,16 @@ def _run_creative_qc(
                 illus_t = str(brand_meta.get("illustration_type") or "")
                 if illus_t:
                     brand_illus_seq.append((s.index, illus_t))
+            elif src.startswith("client_footage"):
+                client_footage_count += 1
+                client_footage_duration += float(getattr(s, "duration", 3.5) or 3.5)
+                shot_id = str(audit.get("shot_id") or "")
+                src_file = str(audit.get("source_file") or "")
+                st_s = float(audit.get("start_sec") or 0.0)
+                en_s = float(audit.get("end_sec") or 0.0)
+                footage_shots_seen.append((s.index, shot_id, src_file, st_s, en_s))
+                if not str(audit.get("ownership") or "").strip():
+                    license_failures.append(s.index)
             elif src == "archival_editorial":
                 editorial_card_count += 1
                 emeta = audit.get("editorial_meta") or {}
@@ -214,7 +229,8 @@ def _run_creative_qc(
             lic = str(audit.get("license", ""))
             if audit:
                 ok_lic, _ = verify_commercial_license(lic)
-                if not ok_lic and not audit.get("commercial_safe", False):
+                is_client_lic = lic.lower() in {"client-supplied", "client-brand-asset"} and bool(audit.get("ownership"))
+                if not ok_lic and not is_client_lic and not audit.get("commercial_safe", False):
                     license_failures.append(s.index)
 
         avg_rel = round(sum(rel_scores) / max(1, len(rel_scores)), 1)
@@ -354,7 +370,7 @@ def _run_creative_qc(
         for s in scenes:
             audit = s.visual_audit or {}
             src_t = str(audit.get("source") or "")
-            if src_t in ("brand_graphics", "archival_editorial", "procedural", "procedural_fallback"):
+            if src_t in ("brand_graphics", "archival_editorial", "procedural", "procedural_fallback") or src_t.startswith("client_footage"):
                 continue
             skey = str(audit.get("source_key") or "").strip()
             if not skey and (audit.get("url") or s.source_credit):
@@ -385,6 +401,38 @@ def _run_creative_qc(
                     source_dup_pairs.append((idx_a, idx_b, why))
                     if abs(idx_b - idx_a) == 1:
                         consecutive_dups.append((idx_a, idx_b))
+
+        # 5b. Client-footage shot_id & overlapping time-window repeat check
+        for i in range(len(footage_shots_seen)):
+            for j in range(i + 1, len(footage_shots_seen)):
+                idx_a, sid_a, file_a, st_a, en_a = footage_shots_seen[i]
+                idx_b, sid_b, file_b, st_b, en_b = footage_shots_seen[j]
+                if sid_a and sid_a == sid_b:
+                    source_dup_pairs.append((idx_a, idx_b, "duplicate_footage_shot_id"))
+                    if abs(idx_b - idx_a) == 1:
+                        consecutive_dups.append((idx_a, idx_b))
+                elif file_a and file_a == file_b and en_a > st_a and en_b > st_b:
+                    if min(en_a, en_b) - max(st_a, st_b) > 0.4:
+                        source_dup_pairs.append((idx_a, idx_b, "overlapping_footage_segment"))
+                        if abs(idx_b - idx_a) == 1:
+                            consecutive_dups.append((idx_a, idx_b))
+
+        # 5c. Client-footage real-footage share gate (>=70% real footage, graphics <=30% screen time)
+        if client_footage_count > 0:
+            f_share_time = round(client_footage_duration / max(0.1, total_scene_duration), 3)
+            f_share_scenes = round(client_footage_count / max(1, len(scenes)), 3)
+            g_share_time = round(max(0.0, 1.0 - f_share_time), 3)
+            metrics["client_footage_scenes"] = client_footage_count
+            metrics["footage_share_time"] = f_share_time
+            metrics["footage_share_scenes"] = f_share_scenes
+            metrics["graphics_share_time"] = g_share_time
+            if f_share_time < 0.70:
+                issues.append(
+                    f"real footage share too low ({int(round(f_share_time * 100))}% < 70% mandatory; "
+                    f"graphics {int(round(g_share_time * 100))}% > 30% cap)"
+                )
+                score -= min(35, int(round((0.70 - f_share_time) * 80)) + 10)
+                hard_fail = True
 
         metrics["duplicate_visual_pairs"] = len(dup_pairs)
         metrics["duplicate_source_pairs"] = len(source_dup_pairs)
