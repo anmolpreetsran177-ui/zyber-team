@@ -437,7 +437,7 @@ def _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width,
     years = series["years"]
     principal = series["principal"]
     panel = [safe - 30, max(520, int(y + 30 + 70)), width - safe + 30, 1850]
-    d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
+    d.rounded_rectangle(panel, radius=28, fill=(58, 22, 40) if chart == "stacked" else (15, 24, 42), outline=(45, 62, 92), width=3)
     FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "panel", "bbox": [float(v) for v in panel]})
     top = panel[1] + 60
     bottom = 1180

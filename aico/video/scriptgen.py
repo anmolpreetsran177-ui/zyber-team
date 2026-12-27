@@ -53,6 +53,28 @@ def _split_into_scenes(text: str, mood: str, target_scenes: int) -> ScriptPlan:
             chunks.append(sent)
         else:
             mid = len(words) // 2
+            # Split near the middle but at a phrase boundary: after punctuation, or before a
+            # preposition/conjunction, and never right after a function word or determiner.
+            func = {"a", "an", "the", "of", "in", "on", "at", "to", "for", "by", "with", "from",
+                    "and", "or", "but", "its", "his", "her", "their", "last", "my", "our"}
+            starters = {"and", "but", "or", "in", "on", "at", "from", "with", "of", "to", "for", "which", "that"}
+
+            def _c(w: str) -> str:
+                return re.sub(r"[^a-z0-9]", "", w.lower())
+
+            best_k, best_score = mid, -1e9
+            for k in range(max(4, mid - 4), min(len(words) - 4, mid + 4) + 1):
+                prev_w, next_w = words[k - 1], words[k]
+                score = -abs(k - mid) * 1.0
+                if prev_w.endswith((".", ",", ";", ":")):
+                    score += 6
+                if _c(next_w) in starters:
+                    score += 4
+                if _c(prev_w) in func:
+                    score -= 8
+                if score > best_score:
+                    best_k, best_score = k, score
+            mid = best_k
             chunks.append(" ".join(words[:mid]))
             chunks.append(" ".join(words[mid:]))
     while len(chunks) > max(target_scenes + 2, 14):
