@@ -279,3 +279,143 @@ def test_sync_github_render_status_flips_rendering_to_done(tmp_path: Path, monke
     updated = list_video_jobs(mem, limit=1)[-1]
     assert updated["status"] == "done"
     assert updated["workflow_url"].endswith("/runs/999111")
+
+
+def test_visual_relevance_rejects_domestic_food_craft_and_camera_id_openverse() -> None:
+    pytest.importorskip("PIL")
+    pytest.importorskip("numpy")
+    from aico.video.visuals import _CandidatePhoto, _score_candidate
+
+    scene = Scene(
+        index=5,
+        narration="Inside the cargo hold, every barrel and wooden crate remained untouched.",
+        visual_prompt="dark 19th century sailing ship cargo hold with oak barrels and wooden crates",
+        keywords=["wooden crates", "cargo hold", "ship deck"],
+    )
+    bad_candidates = [
+        _CandidatePhoto(
+            url="https://example.com/1.jpg",
+            title="Empty terracotta pots wooden crate",
+            description="Empty terracotta pots wooden crate",
+            categories="",
+            credit="Openverse/rawpixel",
+            width=1200,
+            height=900,
+            source="openverse",
+        ),
+        _CandidatePhoto(
+            url="https://example.com/2.jpg",
+            title="Wooden crates, Rossell tea",
+            description="Wooden crates, Rossell tea",
+            categories="",
+            credit="Openverse/rawpixel",
+            width=1200,
+            height=900,
+            source="openverse",
+        ),
+        _CandidatePhoto(
+            url="https://example.com/3.jpg",
+            title="Cookies cooling parchment paper cooling",
+            description="Cookies cooling parchment paper cooling",
+            categories="",
+            credit="Openverse/rawpixel",
+            width=1200,
+            height=900,
+            source="openverse",
+        ),
+        _CandidatePhoto(
+            url="https://example.com/4.jpg",
+            title="Colorful wooden crates used as creative wall shelves with plants",
+            description="Colorful wooden crates wall shelves",
+            categories="",
+            credit="Openverse/flickr",
+            width=1200,
+            height=900,
+            source="openverse",
+        ),
+        _CandidatePhoto(
+            url="https://example.com/5.jpg",
+            title="DSC_7569: a long hallway with wooden shutters leading to another room",
+            description="DSC_7569 hallway wooden shutters",
+            categories="",
+            credit="Openverse/flickr",
+            width=1200,
+            height=900,
+            source="openverse",
+        ),
+    ]
+    for cand in bad_candidates:
+        assert _score_candidate(cand, scene, topic="The unsolved mystery of the Mary Celeste") < 0, cand.title
+
+    good_ship = _CandidatePhoto(
+        url="https://example.com/ship.jpg",
+        title="File:Sailing ship wooden deck Atlantic Ocean.jpg",
+        description="19th century sailing ship wooden deck cargo barrels",
+        categories="Sailing ships",
+        credit="Wikimedia Commons",
+        width=1200,
+        height=900,
+        source="wikimedia",
+    )
+    assert _score_candidate(good_ship, scene, topic="The unsolved mystery of the Mary Celeste") >= 4.0
+
+
+def test_fetch_wikimedia_updates_used_titles_without_name_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PIL")
+    pytest.importorskip("numpy")
+    from PIL import Image
+    import aico.video.visuals as visuals_mod
+
+    cand = visuals_mod._CandidatePhoto(
+        url="https://example.com/brig.jpg",
+        title="File:Mary Celeste brigantine sailing ship.jpg",
+        description="Sailing ship brigantine on the Atlantic Ocean",
+        categories="Sailing ships",
+        credit="Wikimedia Commons: File:Mary Celeste brigantine sailing ship.jpg (PUBLIC DOMAIN)",
+        width=1200,
+        height=900,
+        source="wikimedia",
+    )
+    monkeypatch.setattr(visuals_mod, "_search_wikimedia_candidates", lambda client, q, limit=12: [cand])
+    monkeypatch.setattr(visuals_mod, "_download_photo", lambda client, url: Image.new("RGB", (800, 1000), (30, 50, 70)))
+
+    used_urls: set[str] = set()
+    used_titles: set[str] = set()
+    scene = Scene(
+        index=1,
+        narration="The brigantine Mary Celeste sailed across the Atlantic.",
+        visual_prompt="sailing ship on the atlantic ocean",
+        keywords=["sailing ship", "atlantic ocean"],
+    )
+    img, credit = visuals_mod._fetch_wikimedia(
+        scene.keywords,
+        used_urls,
+        scene=scene,
+        topic="Mary Celeste",
+        used_titles=used_titles,
+    )
+    assert img is not None
+    assert "Mary Celeste" in credit
+    assert cand.url in used_urls
+    assert cand.title.lower() in used_titles
+
+    # Second call with same used_titles skips duplicate title even if URL differs
+    cand_dup = visuals_mod._CandidatePhoto(
+        url="https://example.com/brig_mirror.jpg",
+        title=cand.title,
+        description=cand.description,
+        categories=cand.categories,
+        credit=cand.credit,
+        width=1200,
+        height=900,
+        source="wikimedia",
+    )
+    monkeypatch.setattr(visuals_mod, "_search_wikimedia_candidates", lambda client, q, limit=12: [cand_dup])
+    img2, _ = visuals_mod._fetch_wikimedia(
+        scene.keywords,
+        used_urls,
+        scene=scene,
+        topic="Mary Celeste",
+        used_titles=used_titles,
+    )
+    assert img2 is None

@@ -50,6 +50,14 @@ _REJECT_TITLE_TOKENS = (
     "cartoon", "comic", "clipart", "vector", "infographic", "brochure", "catalog",
     "catalogue", "menu", "receipt", "ticket stub", "postage", "postcard", "trading card",
     "album cover", "dvd", "vhs", "thumbnail", "oyster bar", "hotel", "motel", "restaurant", "cafe", "storefront", "supermarket",
+    "cookies", "cookie", "baking", "pastry", "cupcake", "cake", "recipe", "dessert", "candy", "chocolate", "ice cream",
+    "terracotta", "potted", "pots", "planter", "wall shelves", "shelves", "diy", "craft", "parchment", "rossell",
+    "tea", "coffee cup", "mug", "plate", "dish", "salad", "pasta", "pizza", "burger", "bread",
+    "hallway", "shutters", "bedroom", "kitchen", "bathroom", "living room", "couch", "sofa", "curtain", "pillow",
+    "furniture", "decor", "decoration", "colorful", "ceramic", "pottery", "vase", "garden", "gardening",
+    "wedding", "birthday", "bouquet", "flower", "flowers", "cat", "dog", "puppy", "kitten",
+    "toy", "toys", "lego", "plush", "doll", "fashion", "makeup", "cosmetic", "jewelry",
+    "retail", "shopping", "market stall", "classroom", "laptop", "smartphone", "iphone", "disneyland", "disney", "theme park", "amusement park",
 )
 
 _BIOPORTRAIT_CAT_TOKENS = (
@@ -103,8 +111,11 @@ def _is_rejected_photo(cand: _CandidatePhoto, allowed_context: str) -> bool:
     cats_low = cand.categories.lower()
     combined = f"{title_low} {desc_low}"
 
-    if cand.source == "openverse" and re.search(r"[\U0001F300-\U0001FAFF]", cand.title):
-        return True
+    if cand.source == "openverse":
+        if re.search(r"[\U0001F300-\U0001FAFF]", cand.title):
+            return True
+        if re.match(r"^(?:dsc|img|dscf|dscn|p10)[_\-]?\d+", title_low):
+            return True
     for bad in _REJECT_TITLE_TOKENS:
         if bad in title_low and bad not in ctx_low:
             return True
@@ -138,15 +149,44 @@ def _score_candidate(cand: _CandidatePhoto, scene: Scene, topic: str = "") -> fl
         return -10.0
 
     kw_tokens = _tokenize(" ".join(scene.keywords))
+    topic_tokens = _tokenize(topic)
     scene_tokens = _tokenize(f"{scene.narration} {scene.visual_prompt}")
-    cand_title_tokens = _tokenize(cand.title)
-    cand_all_tokens = _tokenize(f"{cand.title} {cand.description} {' '.join(cand.tags)} {cand.categories}")
+    context_tokens = kw_tokens | scene_tokens | topic_tokens
+
+    clean_title = re.sub(r"^file:", "", cand.title, flags=re.IGNORECASE)
+    clean_title = re.sub(r"\.(?:jpe?g|png|webp)$", "", clean_title, flags=re.IGNORECASE)
+    cand_title_tokens = _tokenize(clean_title)
+    cand_all_tokens = _tokenize(f"{clean_title} {cand.description} {' '.join(cand.tags)} {cand.categories}")
 
     kw_title_overlap = len(kw_tokens & cand_title_tokens)
     kw_all_overlap = len(kw_tokens & cand_all_tokens)
     scene_overlap = len(scene_tokens & cand_all_tokens)
+    topic_overlap = len(topic_tokens & cand_all_tokens)
 
-    score = kw_title_overlap * 3.5 + kw_all_overlap * 2.0 + scene_overlap * 0.9
+    # For Openverse stock photos, enforce title precision so unrelated objects don't sneak in
+    if cand.source == "openverse":
+        matched_title = cand_title_tokens & context_tokens
+        unmatched_title = cand_title_tokens - context_tokens
+        if not (cand_title_tokens & (kw_tokens | topic_tokens)):
+            return -5.0
+        precision = len(matched_title) / max(1, len(cand_title_tokens))
+        if len(cand_title_tokens) >= 3 and precision < 0.40:
+            return -5.0
+
+    score = (
+        kw_title_overlap * 3.5
+        + kw_all_overlap * 2.0
+        + scene_overlap * 0.9
+        + topic_overlap * 1.8
+    )
+
+    if cand.source == "openverse":
+        unmatched_title = cand_title_tokens - context_tokens
+        score -= len(unmatched_title) * 1.4
+    elif cand.source == "wikimedia":
+        unmatched_title = cand_title_tokens - context_tokens
+        # Allow up to 2 extra filename tokens (year/place/photographer), penalize off-topic clutter
+        score -= max(0, len(unmatched_title) - 2) * 0.8
 
     # Wikipedia archival photos from the exact topic article get a strong base bonus
     if cand.source == "wikipedia":
@@ -612,29 +652,40 @@ def _fetch_wikimedia(
     *,
     scene: Scene | None = None,
     topic: str = "",
+    used_titles: set[str] | None = None,
+    min_score: float = 2.5,
+    extra_queries: list[str] | None = None,
 ) -> tuple[Image.Image | None, str]:
     """Scored Wikimedia Commons photo fetcher (backwards-compatible signature)."""
     dummy = scene or Scene(index=1, narration=" ".join(keywords), visual_prompt=" ".join(keywords), keywords=keywords)
-    queries = _build_scene_queries(dummy) or [" ".join(keywords[:2]) or "night landscape"]
+    queries = list(extra_queries or []) + (_build_scene_queries(dummy) or [" ".join(keywords[:2]) or "night landscape"])
+    seen_q: set[str] = set()
+    dedup_queries: list[str] = []
+    for q in queries:
+        ql = q.strip().lower()
+        if ql and ql not in seen_q:
+            seen_q.add(ql)
+            dedup_queries.append(q.strip())
+    titles_seen = used_titles if used_titles is not None else set()
     try:
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
-            for qi, q in enumerate(queries[:2]):
+            for qi, q in enumerate(dedup_queries[:2]):
                 if qi > 0:
-                    time.sleep(1.1)
+                    time.sleep(0.8)
                 cands = _search_wikimedia_candidates(client, q, limit=12)
                 scored = [
                     (_score_candidate(c, dummy, topic=topic), c)
                     for c in cands
-                    if c.url not in used_urls
+                    if c.url not in used_urls and c.title.strip().lower() not in titles_seen
                 ]
                 scored.sort(key=lambda pair: pair[0], reverse=True)
                 for score, cand in scored:
-                    if score < 1.5:
+                    if score < min_score:
                         continue
                     img = _download_photo(client, cand.url)
                     if img is not None:
                         used_urls.add(cand.url)
-                        used_titles.add(cand.title.strip().lower())
+                        titles_seen.add(cand.title.strip().lower())
                         return img, cand.credit
     except Exception as exc:
         log.warning("Wikimedia fetch failed: %s", exc)
@@ -710,19 +761,51 @@ def acquire_scene_visuals(
     used_titles: set[str] = set()
     state: dict[str, Any] = {"pollinations_blocked": False}
 
-    # Build shared pools upfront (minimizes API calls and avoids rate-limiting!)
-    shared_pool: list[_CandidatePhoto] = []
+    # Build separated pools upfront: curated Wikipedia archival photos vs precision-filtered Openverse
+    wiki_pool: list[_CandidatePhoto] = []
+    openverse_pool: list[_CandidatePhoto] = []
     if source in ("auto", "wikimedia") and (topic or wiki_topic):
         wiki_cands = _fetch_wikipedia_topic_media(topic, wiki_topic=wiki_topic)
         if wiki_cands:
             log.info("Loaded %d archival photos from Wikipedia for '%s'", len(wiki_cands), wiki_topic or topic)
-            shared_pool.extend(wiki_cands)
+            wiki_pool.extend(wiki_cands)
 
     if source in ("auto", "openverse"):
         ov_cands = _fetch_openverse_pool(scenes, max_requests=4)
         if ov_cands:
             log.info("Loaded %d CC photos from Openverse pool", len(ov_cands))
-            shared_pool.extend(ov_cands)
+            openverse_pool.extend(ov_cands)
+
+    clean_topic = _clean_wiki_search_query(wiki_topic or topic)
+
+    def _pick_from_pool(
+        pool: list[_CandidatePhoto],
+        scene: Scene,
+        min_threshold: float,
+        client: httpx.Client,
+        top_k: int = 5,
+        require_scene_match: bool = False,
+    ) -> tuple[Image.Image | None, str]:
+        scene_toks = _tokenize(f"{scene.narration} {scene.visual_prompt} {' '.join(scene.keywords)}")
+        scored = []
+        for c in pool:
+            if c.url in used_urls or c.title.strip().lower() in used_titles:
+                continue
+            if require_scene_match:
+                cand_toks = _tokenize(f"{c.title} {c.description} {' '.join(c.tags)}")
+                if not (scene_toks & cand_toks):
+                    continue
+            scored.append((_score_candidate(c, scene, topic=topic), c))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        for score, cand in scored[:top_k]:
+            if score < min_threshold:
+                break
+            downloaded = _download_photo(client, cand.url)
+            if downloaded is not None:
+                used_urls.add(cand.url)
+                used_titles.add(cand.title.strip().lower())
+                return downloaded, f"Scene {scene.index}: {cand.credit}"
+        return None, ""
 
     with httpx.Client(timeout=18.0, follow_redirects=True) as client:
         for idx, scene in enumerate(scenes):
@@ -738,57 +821,50 @@ def acquire_scene_visuals(
                 if img is not None:
                     credit = f"Scene {scene.index}: Pollinations AI (free, watermark-cropped)"
 
-            # Match best unused photo from shared Wikipedia + Openverse pool first
-            if img is None and source in ("auto", "openverse", "wikimedia") and shared_pool:
-                scored_pool = [
-                    (_score_candidate(c, scene, topic=topic), c)
-                    for c in shared_pool
-                    if c.url not in used_urls and c.title.strip().lower() not in used_titles
-                ]
-                scored_pool.sort(key=lambda pair: pair[0], reverse=True)
-                min_threshold = 3.5 if source == "auto" else 1.8
-                for score, cand in scored_pool[:5]:
-                    if score < min_threshold:
-                        break
-                    downloaded = _download_photo(client, cand.url)
-                    if downloaded is not None:
-                        img = downloaded
-                        credit = f"Scene {scene.index}: {cand.credit}"
-                        used_urls.add(cand.url)
-                        used_titles.add(cand.title.strip().lower())
-                        break
+            # Tier 1: Strong match from exact-topic Wikipedia archival photos (must match this scene!)
+            if img is None and source in ("auto", "wikimedia") and wiki_pool:
+                img, credit = _pick_from_pool(wiki_pool, scene, 7.0, client, require_scene_match=True)
 
-            # Targeted paced Wikimedia Commons search for any scene still unmatched
+            # Tier 2: Targeted paced Wikimedia Commons search for this specific scene
             if img is None and source in ("auto", "wikimedia"):
                 if idx > 0:
-                    time.sleep(1.1)
+                    time.sleep(0.8)
                 img, wm_credit = _fetch_wikimedia(
                     scene.keywords,
                     used_urls,
                     scene=scene,
                     topic=topic,
+                    used_titles=used_titles,
+                    min_score=3.0,
                 )
                 if img is not None:
                     credit = f"Scene {scene.index}: {wm_credit}"
 
-            # Second pass on shared pool with relaxed threshold before ever falling back to procedural
-            if img is None and source in ("auto", "openverse", "wikimedia") and shared_pool:
-                scored_pool = [
-                    (_score_candidate(c, scene, topic=topic), c)
-                    for c in shared_pool
-                    if c.url not in used_urls and c.title.strip().lower() not in used_titles
-                ]
-                scored_pool.sort(key=lambda pair: pair[0], reverse=True)
-                for score, cand in scored_pool[:3]:
-                    if score < 2.2:
-                        break
-                    downloaded = _download_photo(client, cand.url)
-                    if downloaded is not None:
-                        img = downloaded
-                        credit = f"Scene {scene.index}: {cand.credit}"
-                        used_urls.add(cand.url)
-                        used_titles.add(cand.title.strip().lower())
-                        break
+            # Tier 3: High-precision match from Openverse pool (title precision enforced)
+            if img is None and source in ("auto", "openverse") and openverse_pool:
+                ov_thresh = 4.0 if source == "auto" else 2.0
+                img, credit = _pick_from_pool(openverse_pool, scene, ov_thresh, client)
+
+            # Tier 4: Remaining archival photos from the exact Wikipedia article (always on-story)
+            if img is None and source in ("auto", "wikimedia") and wiki_pool:
+                img, credit = _pick_from_pool(wiki_pool, scene, 4.5, client, top_k=3)
+
+            # Tier 5: Topic-anchored Wikimedia Commons fallback before ever using procedural
+            if img is None and source in ("auto", "wikimedia") and clean_topic:
+                time.sleep(0.8)
+                first_kw = next((kw for kw in scene.keywords if kw.strip()), "")
+                anchored = [f"{clean_topic} {first_kw}".strip(), clean_topic]
+                img, wm_credit = _fetch_wikimedia(
+                    scene.keywords,
+                    used_urls,
+                    scene=scene,
+                    topic=topic,
+                    used_titles=used_titles,
+                    min_score=1.5,
+                    extra_queries=anchored,
+                )
+                if img is not None:
+                    credit = f"Scene {scene.index}: {wm_credit}"
 
             # Last resort before procedural: single Pollinations attempt (auto short-circuits on 402)
             if img is None and source == "auto" and not state.get("pollinations_blocked"):

@@ -175,7 +175,7 @@ def generate_script_plan(llm: LLMClient | None, topic_or_script: str, duration: 
         "- Tell a real, compelling story with concrete details, tension, and a memorable ending.\n"
         "- Each scene has: narration (8-16 words, plain spoken English, no stage directions, no markdown), "
         "visual_prompt (rich cinematic vertical 9:16 scene description, NO text/letters/watermarks in image), "
-        "and keywords (2-3 concrete 2-word photographic search phrases for stock/archival photos; avoid ambiguous single words like money, note, or case — use dollar bills, handwritten letter, vintage desk instead).\n"
+        "and keywords (2-3 concrete 2-3 word photographic search phrases anchored to the story setting and era — e.g. '19th century sailing ship', 'stormy atlantic ocean', 'wooden ship deck'; NEVER generic domestic terms like 'wooden crates', 'empty hallway', 'cookies', or ambiguous single words like 'money', 'note', 'case').\n"
         "- Respond with ONLY valid JSON matching this schema:\n"
         '{"title": "Short Punchy Title", "wiki_topic": "Exact Wikipedia article title if real event/person/place, else empty string", "mood": "mystery|documentary|upbeat", '
         '"scenes": [{"narration": "...", "visual_prompt": "...", "keywords": ["...", "..."]}]}'
