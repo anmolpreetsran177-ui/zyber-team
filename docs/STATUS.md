@@ -1,10 +1,10 @@
 # Zyber Commercial AI Agency — Verified Status & Evidence Ledger
 
 **Updated:** 2026-12-27 (IST)  
-**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`)  
+**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`), `backup-before-directive-v1` (`ba85a1a`)  
 **Live Dashboard & Portfolio:** https://anmolpreetsran177-ui.github.io/zyber-team/ (HTTP 200 verified)  
 **Budget Spent:** $0.00  
-**Unit Tests:** 95/95 passing locally (`pytest -q`); CI green on `main`.
+**Unit Tests:** 102/102 passing locally (`pytest -q`); CI green on `main`.
 
 ---
 
@@ -42,3 +42,23 @@
 3. **Archival Painting Re-Crops & Lore Portraits (Demo 1):** Commit `33827b3` capped re-crops at 1 per source image (max 2 appearances total) and added a Vision-rejection blacklist across scenes, eliminating 3x reuse and modern interiors. In run `52091231813`, 5 scenes still use single non-consecutive re-crops of 6 unique 19th-century images (with Scene 6 framing harbor sky), and Arthur Conan Doyle's portrait passed Vision as Mary Celeste lore on Scene 3/8.
 4. **16:9 Long-Form Live Render Timing:** `16:9` (`1920x1080`) and durations up to 300s are implemented and unit-tested, but a full 3–5 minute 16:9 live Actions render has not yet been benchmarked end-to-end.
 5. **External Actions Strictly Controlled:** Zero outreach messages sent to third parties, zero YouTube/social uploads performed, zero money spent. Final portfolio MP4s delivered only to the owner's own Telegram chat.
+
+---
+
+## Phase 1 Engineering Directive — Video Quality Upgrade (2026-12-27)
+
+- **Plan:** `docs/DEV_PLAN.md`
+- **Backup Tag:** `backup-before-directive-v1` (`ba85a1a`)
+- **Automated Tests:** **102/102 passing** (including 7 new regression tests in `tests/test_phase1_video_quality.py`)
+- **Before-and-After Honest Benchmark Results (Phase 1 Strict Detectors):**
+
+| Demo | Old v3 QC Score | New Detectors on Old v3 Video | New Phase 1 Render Score | New Run ID | Per-Scene Frame Audit |
+|---|---:|---:|---:|---|---|
+| **Demo 1: Mary Celeste (1872)** | 97/100 (PASS — missed bugs) | **22/100 FAIL** (5 re-crops, `dup_pen=35`, Arthur Conan Doyle misattribution on S3 & S8) | **97/100 PASS** (tech 100, creative 97, vis_rel 82, dup_pen 0, cap_read 100) | `52103640228` (job 304) | 12/12 unique scenes (7 Vision-verified archival paintings/artifacts + 5 distinct archival editorial cards); 0 repeats, 0 misattributed people, 0 broken captions |
+| **Demo 2: Apex Coffee Promo** | 93/100 (PASS — missed bugs) | **FAIL** (3 Wikimedia series repeats `02/03/06`, `dup_pen=35`, consecutive `coffee_beans` S3&S4) | **99/100 PASS** (tech 100, creative 99, vis_rel 84, dup_pen 0, cap_read 100) | `52102987560` (job 303) | 12/12 unique scenes (4 distinct real coffee/workspace photos + 8 distinct brand cards); 0 series repeats, 0 duplicate headlines, 0 consecutive templates, 0 broken captions |
+| **Demo 3: NASA Interview Clip** | 100/100 (PASS) | Untouched (clipper path unchanged) | **100/100 PASS** | `52079024916` | Single clean caption layer on public-domain NASA interview |
+
+- **Remaining Honest Limitations:**
+  - Free-tier Gemini Vision (`gemini-3.5-flash-lite`) still hits occasional HTTP 429 rate limits; strict fallback (`meta_score >= 84`) now blocks unverified off-topic photos when rate-limited, falling back to honest archival editorial cards instead.
+  - Product promos for real paying businesses still need **client-supplied product footage** (Phase 4 / Phase 7) rather than generic stock coffee photos + motion graphics.
+  - Piper TTS voiceover is clear and $0, though less expressive than paid neural voices.

@@ -46,3 +46,25 @@ Before any candidate image is accepted for a scene, it must pass **four** gates:
 - Story continuity check (opening hook, non-empty/non-duplicate narration, pacing, lexical cohesion)
 - Subtitle accuracy check (word-level similarity & WER comparing script narration vs aligned/Whisper transcript)
 - Exports `credits.json`, `credits.txt`, and `<video>_qc.json` alongside every rendered MP4.
+
+---
+
+## 5. Phase 1 Strict Editorial & Visual Quality Upgrade (2026-12-27)
+
+Implemented in `aico/video/similarity.py`, `aico/video/editorial_cards.py`, `aico/video/semantic.py`, `aico/video/captions.py`, `aico/video/visuals.py`, and `aico/video/qc.py`.
+
+### New Mandatory Gates (Technical Checks Alone Can Never Pass a Video)
+- **Multi-Signal Visual Similarity & Zero-Reuse Gate (`aico/video/similarity.py`):**
+  - Combines 64-bit dHash, 64-bit DCT pHash, normalized 3D HSV color histogram correlation, and OpenCV ORB feature matching (catches crops/re-crops of the same artwork/photo).
+  - Normalizes Wikimedia numbered photo series via `normalize_series_key` (e.g., `Preparation of cold brew coffee 02/03/06` collide on series key `preparation of cold brew coffee`) while preserving 4-digit historical years.
+  - **Re-crop loophole eliminated:** `is_recrop=True` is no longer exempted in QC; any source repeat, series repeat, or visual-similarity match incurs `duplicate_penalty` (up to -50 pts) and triggers a mandatory hard fail.
+- **Identical & Near-Identical Headline Blocking (`are_headlines_similar`):**
+  - Checks all `brand_graphics` and `archival_editorial` card headlines pairwise (normalized token Jaccard >= 0.65 or substring containment) and blocks consecutive identical brand illustration templates.
+- **Historical Subject Attribution Guard (`check_subject_attribution`):**
+  - Distinguishes authors/novelists/storytellers/historians who later wrote about an event from the actual historical participants (e.g., blocks Arthur Conan Doyle portraits when narrating about the Mary Celeste crew/captain unless the narration explicitly mentions Doyle/authorship).
+  - When no accurate, unused photo exists, `aico/video/editorial_cards.py` renders an honest, narration-grounded archival editorial card across 5 distinct themes/layouts rather than repeating or misattributing imagery.
+- **Grammar-Aware Caption Chunking & ASS Readability Audit (`audit_ass_readability`):**
+  - Prevents caption chunks from ending on dangling auxiliaries/prepositions/articles (fixing v3 regressions such as `"ALCOHOL BARRELS WAS"`).
+  - Audits font size, outline contrast, max line length, and dangling-grammar chunks in QC.
+- **Honest Breakdown Fields on `QCReport`:**
+  - `visual_relevance_score`, `duplicate_penalty`, `caption_readability_score`, `transition_check_passed`, `audio_sync_score`, alongside `technical_score`, `creative_score`, and `score = min(technical_score, creative_score)`.
