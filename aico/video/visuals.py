@@ -1891,7 +1891,7 @@ def acquire_scene_visuals(
                 from aico.video.finance_graphics import derive_growth_series, render_finance_chart_scene
                 _series = derive_growth_series(full_story_text)
                 if _series:
-                    _chart = ["line", "progress", "bar", "hbar", "stacked", "hero"][idx % 6]
+                    _chart = ["line", "progress", "hbar", "bar", "stacked", "hero"][idx % 6]
                     _hy = 1 if idx == 2 else (2 if idx in (3, 4) else None)
                     final_img, fmeta = render_finance_chart_scene(
                         scene, _series, width=width, height=height, chart=_chart, highlight_year=_hy

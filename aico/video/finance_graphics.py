@@ -325,7 +325,11 @@ def render_finance_chart_scene(
     head = _headline_text(scene.narration)
     hf = _font(76)
     y = 470
-    for ln in _wrap_px(head, hf, width - 2 * safe - 16)[:2]:
+    lines = _wrap_px(head, hf, width - 2 * safe - 16)
+    while len(lines) > 2 and hf.size > 56:
+        hf = _font(hf.size - 6)
+        lines = _wrap_px(head, hf, width - 2 * safe - 16)
+    for ln in lines[:3]:
         text((safe + 16, y), ln, hf, WHITE, role="title")
         y += 88
     d.line([(safe + 16, y + 8), (width - safe - 16, y + 8)], fill=(38, 52, 78), width=2)
@@ -345,8 +349,8 @@ def render_finance_chart_scene(
         d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
     else:
         # open layout: no panel, faint full-width bands behind the bars
-        for k in range(0, 6):
-            yb = 660 + k * 100
+        for k in range(0, 5):
+            yb = max(760, y + 100) + k * 100
             d.rectangle([0, yb, width, yb + 48], fill=(58, 30, 66))
     FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "panel", "bbox": [float(v) for v in panel]})
     _chart_axes(d, name, gx0, gy0, gx1, gy1)
