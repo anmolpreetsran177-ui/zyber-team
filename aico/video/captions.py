@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import textwrap
 from pathlib import Path
 
 from aico.logutil import get_logger
@@ -127,7 +128,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,{font},{font_size},&H00FFFFFF,&H004FD5FF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,{outline},3,2,70,70,{margin_v},1
-Style: TitleCard,{font},62,&H004FD5FF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,2,0,1,5,3,8,80,80,150,1
+Style: TitleCard,{font},54,&H004FD5FF,&H00FFFFFF,&H00000000,&H99000000,-1,0,0,0,100,100,1,0,1,5,3,8,80,80,150,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -135,7 +136,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     events: list[str] = []
 
     if title.strip():
-        clean_title = _ass_escape(title.strip().upper()[:48])
+        wrapped_lines = textwrap.wrap(title.strip().upper()[:48], width=20, max_lines=2, placeholder="...")
+        clean_title = r"\N".join(_ass_escape(line) for line in wrapped_lines)
         events.append(
             f"Dialogue: 1,0:00:00.10,0:00:02.60,TitleCard,,0,0,0,,{{\\fad(200,400)}}{clean_title}"
         )

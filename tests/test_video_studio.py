@@ -419,3 +419,11 @@ def test_fetch_wikimedia_updates_used_titles_without_name_error(monkeypatch: pyt
         used_titles=used_titles,
     )
     assert img2 is None
+
+
+def test_ass_long_title_wraps_within_vertical_frame(tmp_path: Path) -> None:
+    words = [WordTiming(word="Space", start=0.0, end=0.8)]
+    ass = build_ass_subtitles(words, tmp_path / "wrap.ass", title="Preparation vs. Adaptability in Space", style="karaoke")
+    text = ass.read_text(encoding="utf-8")
+    assert r"\N" in text
+    assert "PREPARATION VS." in text
