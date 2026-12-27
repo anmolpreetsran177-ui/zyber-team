@@ -180,6 +180,37 @@ def render_finance_scene(
     if figs:
         # Stat tiles with the exact figures from the narration
         figs = figs[:4]
+        if scene.index % 2 == 1 and len(figs) >= 2 and len({f["kind"] for f in figs}) == 1:
+            # Alternate layout: horizontal bars scaled to the largest figure of the same kind.
+            same = [f for f in figs if f["kind"] == figs[0]["kind"]] or figs
+            mx = max(f["value"] for f in figs) or 1.0
+            yy = top + 40
+            for i, f in enumerate(figs):
+                text((safe + 20, yy), f["label"], _font(72), [EMERALD, BLUE, GOLD][i % 3])
+                yy += 100
+                bw = int((width - 2 * safe - 40) * max(f["value"], 0.05 * mx) / mx)
+                d.rounded_rectangle([safe + 20, yy, safe + 20 + max(bw, 40), yy + 90], radius=18, fill=[EMERALD, BLUE, GOLD][i % 3])
+                yy += 170
+            meta = {
+                "illustration_type": f"finance_bars_{scene.index}",
+                "rendered_headline": " ".join(hlines[:3]),
+                "figures": [f["label"] for f in figs],
+                "theme": "finance",
+            }
+            return im, meta
+        if scene.index % 2 == 1:
+            yy = top + 20
+            for i, f in enumerate(figs):
+                text((width - safe - 40 - _font(150).getlength(f["label"]), yy), f["label"], _font(150), [EMERALD, BLUE, GOLD][i % 3])
+                d.line([(safe + 20, yy + 190), (width - safe - 20, yy + 190)], fill=(70, 90, 120), width=3)
+                yy += 240
+            meta = {
+                "illustration_type": f"finance_bignum_{scene.index}",
+                "rendered_headline": " ".join(hlines[:3]),
+                "figures": [f["label"] for f in figs],
+                "theme": "finance",
+            }
+            return im, meta
         tile_h = 230 + (scene.index % 3) * 30
         gap = 36 + (scene.index % 2) * 20
         top = top + (scene.index % 3) * 40
