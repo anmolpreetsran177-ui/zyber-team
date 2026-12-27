@@ -1355,6 +1355,15 @@ def acquire_scene_visuals(
             if added_cat:
                 log.info("Loaded %d additional archival files from Commons Category for '%s'", len(added_cat), wiki_topic or topic)
                 wiki_pool.extend(added_cat)
+        if genre == "crime_mystery" or "alcatraz" in full_story_text.lower():
+            cell_cands = _fetch_commons_categories_list(
+                ["Category:Interior of Alcatraz Federal Penitentiary", "Category:Prison cells in Alcatraz", "Category:Alcatraz Federal Penitentiary"],
+                per_cat_limit=80,
+            )
+            if cell_cands:
+                have = {c.title for c in wiki_pool}
+                wiki_pool.extend(c for c in cell_cands if c.title not in have)
+                log.info("Loaded %d Alcatraz interior/cell candidates", len(cell_cands))
         if genre == "educational" and any(w in full_story_text.lower() for w in ("photosynthesis", "chlorophyll", "plants")):
             plant_cands = _fetch_commons_categories_list(
                 ["Category:Leaves", "Category:Green leaves", "Category:Photosynthesis", "Category:Chlorophyll"],
@@ -1524,7 +1533,7 @@ def acquire_scene_visuals(
         queries: list[str],
         min_score: float = 2.5,
     ) -> tuple[Image.Image | None, str, dict[str, Any]]:
-        for qi, q in enumerate(queries[: (3 if promo_mode else 2)]):
+        for qi, q in enumerate(queries[: (3 if promo_mode else 4)]):
             if qi > 0:
                 time.sleep(0.5)
             cands = _search_wikimedia_candidates(client, q, limit=14)
@@ -1754,6 +1763,8 @@ def acquire_scene_visuals(
                 scene_qs = _build_scene_queries(scene) or [" ".join(scene.keywords[:2]) or clean_topic]
                 if genre == "crime_mystery" and "alcatraz" in full_story_text.lower():
                     scene_qs = ["Alcatraz penitentiary", "Alcatraz Island prison", "Alcatraz cellhouse"] + scene_qs
+                    if any(w in scene.narration.lower() for w in ("bed", "beds", "cell", "cells", "dummy")):
+                        scene_qs = ["Alcatraz prison cell interior", "Alcatraz cellhouse interior", "prison cell bunk", "Alcatraz cell block"] + scene_qs
                 if genre == "educational" and any(w in full_story_text.lower() for w in ("photosynthesis", "chlorophyll", "plants")):
                     _nl = scene.narration.lower()
                     _pq = []
@@ -1869,9 +1880,9 @@ def acquire_scene_visuals(
                 from aico.video.finance_graphics import render_finance_scene
                 from aico.video.finance_graphics import derive_growth_series, render_finance_chart_scene
                 _series = derive_growth_series(full_story_text)
-                if _series and idx < len(scenes) - 1:
-                    _chart = "bar" if idx % 2 == 1 else "line"
-                    _hy = 1 if idx == 2 else (2 if idx == 3 else None)
+                if _series:
+                    _chart = ["line", "progress", "bar", "hbar", "stacked", "hero"][idx % 6]
+                    _hy = 1 if idx == 2 else (2 if idx in (3, 4) else None)
                     final_img, fmeta = render_finance_chart_scene(
                         scene, _series, width=width, height=height, chart=_chart, highlight_year=_hy
                     )

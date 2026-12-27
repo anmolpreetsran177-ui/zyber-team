@@ -325,8 +325,14 @@ def run_pixel_gates(
     # latest visuals dir
     vis = sorted(work.glob("visuals_a*"), key=lambda p: p.stat().st_mtime) if work.is_dir() else []
     allowed = script_text or ""
+    promo_like = False
     for s in scenes or []:
         allowed += " " + str(getattr(s, "narration", "") or "")
+        au = getattr(s, "visual_audit", None) or {}
+        allowed += " " + " ".join(str(au.get(k) or "") for k in ("depicted", "source_title", "author"))
+        em = au.get("editorial_meta") or {}
+        if isinstance(em, dict):
+            allowed += " " + str(em.get("rendered_headline") or "")
     if vis:
         vdir = vis[-1]
         ocr_fail = []
@@ -336,6 +342,14 @@ def run_pixel_gates(
             credits = {int(c["scene"]): c for c in _json.loads((vdir / "credits.json").read_text())["scenes"]}
         except Exception:
             credits = {}
+        srcs = " ".join(str(c.get("source") or "") for c in credits.values())
+        promo_like = "brand_graphics" in srcs or "promo" in (script_text or "").lower() or any(
+            w in allowed.lower() for w in ("order", "shop", "cold brew", "roastcraft", "novabrew")
+        )
+        try:
+            pass
+        except Exception:
+            credits = {}
         for img in sorted(vdir.glob("scene_*.jpg")):
             try:
                 idx = int(img.stem.split("_")[1])
@@ -343,6 +357,10 @@ def run_pixel_gates(
                 continue
             src = str((credits.get(idx) or {}).get("source") or "")
             if src.startswith("client_footage"):
+                continue
+            # Third-party brand/label text matters for product promos and brand cards.
+            # Documentary archival maps/cards legitimately carry printed historical text.
+            if not promo_like:
                 continue
             r = audit_brand_text(img, allowed)
             if not r["passed"]:

@@ -343,7 +343,8 @@ def _merge_orphan_chunks(
             prev = out[i - 1] if i > 0 else None
             nxt = out[i + 1] if i + 1 < len(out) else None
             opts = []
-            if prev and scene_of(prev[-1]) == scene_of(c[0]) and not prev[-1].word.endswith((".", "!", "?", ";")):
+            conj = c[0].word.lower().strip(",") in _DANGLING_END_WORDS
+            if prev and not conj and scene_of(prev[-1]) == scene_of(c[0]) and not prev[-1].word.endswith((".", "!", "?", ";")):
                 opts.append((len(prev), "prev"))
             if nxt and scene_of(nxt[0]) == scene_of(c[0]):
                 opts.append((len(nxt), "next"))
@@ -360,7 +361,7 @@ def _merge_orphan_chunks(
                         break
                 else:
                     merged = c + nxt
-                    if len(merged) <= 5 and len(" ".join(w.word for w in merged)) <= max_chunk_chars + 8:
+                    if len(merged) <= 5 and len(" ".join(w.word for w in merged)) <= max_chunk_chars + 10:
                         out[i + 1] = merged
                         del out[i]
                         changed = True
@@ -891,7 +892,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         return seg_end
 
     for chunk in chunks:
-        words_upper = [_ass_escape(w.word.upper()) for w in chunk]
+        disp = list(chunk)
+        if cuts and len(disp) >= 2 and is_dangling_caption_chunk(" ".join(w.word for w in disp)):
+            # A scene-final chunk cannot borrow the next scene's first word; drop the trailing
+            # conjunction so the caption does not end on "AND" / "AS".
+            nxt_cut = [c for c in cuts if disp[-1].end <= c + 0.35 and disp[-1].start < c + 0.35]
+            if nxt_cut:
+                disp = disp[:-1]
+        words_upper = [_ass_escape(w.word.upper()) for w in disp]
+        chunk_for_timing = chunk
         line_groups = _wrap_chunk_lines(words_upper, max_line_chars=max_line_chars)
         eff_fs = _compute_safe_font_size(
             words_upper,

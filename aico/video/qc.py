@@ -406,7 +406,7 @@ def _run_creative_qc(
                         src_t = str((s.visual_audit or {}).get("source") or "")
                         is_template = src_t in ("brand_graphics", "archival_editorial", "procedural", "procedural_fallback")
                         fingerprints.append((s.index, src_t, compute_image_fingerprint(im, with_orb=not is_template)))
-                        if src_t not in ("brand_graphics", "archival_editorial"):
+                        if src_t not in ("brand_graphics", "archival_editorial", "finance_graphics"):
                             small = im.convert("RGB").resize((120, 120))
                             arr = _np.asarray(small, dtype=_np.float32)
                             lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]

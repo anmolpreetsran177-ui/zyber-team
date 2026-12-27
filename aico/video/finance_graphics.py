@@ -241,7 +241,7 @@ def render_finance_scene(
                 kind = "stat_tiles_with_bars"
     else:
         # Clean statement card using the scene's own sentence, no numbers invented
-        box = [safe, top, width - safe, top + 620]
+        box = [safe, top, width - safe, min(top + 860, 1240)]
         d.rounded_rectangle(box, radius=28, fill=(18, 28, 48), outline=EMERALD, width=4)
         FINANCE_BOX_LOG.append({"graphic": name, "bbox": [float(v) for v in box]})
         sf = _font(60)
@@ -310,7 +310,8 @@ def render_finance_chart_scene(
 ) -> tuple[Image.Image, dict[str, Any]]:
     """Line or bar chart of the derived yearly balances, demo6 style, kept above the caption band."""
     name = f"S{scene.index}"
-    im = Image.new("RGB", (width, height), BG)
+    _bgs = [(11, 17, 30), (14, 40, 34), (42, 22, 48), (70, 28, 22), (52, 34, 16), (12, 44, 48)]
+    im = Image.new("RGB", (width, height), _bgs[(scene.index - 1) % len(_bgs)])
     d = ImageDraw.Draw(im)
     d.rectangle([0, 0, width, 12], fill=EMERALD)
     safe = int(width * 0.05)
@@ -320,10 +321,10 @@ def render_finance_chart_scene(
         bb = d.textbbox(xy, s, font=font)
         FINANCE_LAYOUT_LOG.append({"graphic": name, "text": s, "bbox": [round(float(v), 1) for v in bb], "size_px": font.size, "role": role})
 
-    text((safe + 16, 300), "BUSINESS & FINANCE", _font(48), EMERALD)
+    text((safe + 16, 400), "BUSINESS & FINANCE", _font(48), EMERALD)
     head = _headline_text(scene.narration)
     hf = _font(76)
-    y = 370
+    y = 470
     for ln in _wrap_px(head, hf, width - 2 * safe - 16)[:2]:
         text((safe + 16, y), ln, hf, WHITE, role="title")
         y += 88
@@ -335,8 +336,13 @@ def render_finance_chart_scene(
     sub = f"Balance of ${series['principal']:,.0f} at {rate_lbl} a year"
     text((safe + 16, y + 30), sub, _font(50), SLATE)
 
-    gx0, gy0, gx1, gy1 = 250, y + 150, width - safe - 30, 1180
+    if chart in ("progress", "hbar", "stacked", "hero"):
+        return _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width, height, highlight_year, head)
+    gx0, gy0, gx1, gy1 = 250, y + 150, width - safe - 30, 1150
     gy0 = max(gy0, 640)
+    panel = [safe - 30, 640, width - safe + 30, 1262]
+    d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
+    FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "panel", "bbox": [float(v) for v in panel]})
     _chart_axes(d, name, gx0, gy0, gx1, gy1)
     vmax = max(vals) * 1.12
     for k in range(0, 5):
@@ -358,7 +364,7 @@ def render_finance_chart_scene(
         bw = int(step * 0.62)
         for yr, v in enumerate(vals):
             x = px(yr)
-            col = GOLD if highlight_year is not None and yr == highlight_year else EMERALD
+            col = GOLD if highlight_year is not None and yr == highlight_year else BLUE
             box = [x - bw // 2, py(v), x + bw // 2, gy1]
             d.rectangle(box, fill=col)
             FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [float(b) for b in box]})
@@ -392,6 +398,90 @@ def render_finance_chart_scene(
         lab = str(yr)
         text((px(yr) - xf.getlength(lab) / 2, gy1 + 16), lab, xf, SLATE)
     text((gx0 + (gx1 - gx0) / 2 - 60, gy1 + 70), "Years", _font(44), SLATE)
+    meta = {
+        "illustration_type": f"finance_{chart}_chart_{scene.index}",
+        "rendered_headline": head,
+        "figures": series["stated"],
+        "theme": "finance",
+        "chart": chart,
+        "series": [round(v, 2) for v in vals],
+    }
+    return im, meta
+
+
+def _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width, height, highlight_year, head):
+    name = f"S{scene.index}"
+    vals = series["values"]
+    years = series["years"]
+    principal = series["principal"]
+    panel = [safe - 30, 640, width - safe + 30, 1262]
+    d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
+    FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "panel", "bbox": [float(v) for v in panel]})
+    top = max(y + 80, 720)
+    bottom = 1200
+    if chart == "progress":
+        rows = list(range(0, min(years, 5) + 1))
+        rh = int((bottom - top) / len(rows)) - 12
+        mx = max(vals) or 1
+        for k, yr in enumerate(rows):
+            yy = top + k * (rh + 12)
+            text((safe + 20, yy + rh * 0.2), f"Year {yr}", _font(46), SLATE)
+            x0 = safe + 230
+            bw = int((width - safe - 40 - x0) * vals[yr] / mx)
+            col = GOLD if highlight_year == yr else BLUE
+            d.rounded_rectangle([x0, yy, x0 + max(bw, 60), yy + rh], radius=14, fill=col)
+            FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [x0, yy, x0 + max(bw, 60), yy + rh]})
+            text((x0 + 20, yy + rh * 0.15), f"${vals[yr]:,.0f}", _font(48), BG)
+    elif chart == "hbar":
+        rows = [0, 1, 2, 5]
+        rh = 78
+        mx = max(vals) or 1
+        yy = top
+        rh = 48
+        for yr in rows:
+            text((safe + 16, yy), f"Year {yr}", _font(44), WHITE)
+            yy += 50
+            x0 = safe + 16
+            bw = int((width - 2 * safe - 220) * vals[yr] / mx)
+            col = GOLD if highlight_year == yr else EMERALD
+            d.rounded_rectangle([x0, yy, x0 + max(bw, 50), yy + rh], radius=16, fill=col)
+            FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [x0, yy, x0 + max(bw, 50), yy + rh]})
+            text((x0 + max(bw, 50) + 16, yy + 12), f"${vals[yr]:,.0f}", _font(46), col)
+            yy += rh + 14
+    elif chart == "hero":
+        # Big end-balance figure plus a compact growth strip
+        end = vals[-1]
+        text((safe + 30, top + 10), f"After {years} years", _font(56), SLATE)
+        text((safe + 30, top + 90), f"${end:,.0f}", _font(170), EMERALD)
+        text((safe + 30, top + 300), f"Started with ${principal:,.0f} at {series['rate']*100:g}% a year", _font(48), WHITE)
+        gained = end - principal
+        text((safe + 30, top + 370), f"Interest earned: ${gained:,.0f}", _font(52), GOLD)
+        x0 = safe + 30
+        yy = top + 470
+        full = width - 2 * safe - 60
+        pw = int(full * principal / end)
+        d.rounded_rectangle([x0, yy, x0 + full, yy + 70], radius=16, fill=GOLD)
+        d.rounded_rectangle([x0, yy, x0 + max(pw, 20), yy + 70], radius=16, fill=BLUE)
+        FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [x0, yy, x0 + full, yy + 70]})
+    else:
+        gx0, gy1 = safe + 40, bottom
+        n = years + 1
+        slot = (width - safe - 30 - gx0) / n
+        mx = max(vals) * 1.1
+        base_top = top + 40
+        d.line([(gx0, gy1), (width - safe - 20, gy1)], fill=SLATE, width=4)
+        for yr, v in enumerate(vals):
+            x = int(gx0 + yr * slot + slot * 0.15)
+            bw = int(slot * 0.7)
+            hp = int((principal / mx) * (gy1 - base_top))
+            hv = int((v / mx) * (gy1 - base_top))
+            d.rectangle([x, gy1 - hp, x + bw, gy1], fill=BLUE)
+            if hv > hp:
+                d.rectangle([x, gy1 - hv, x + bw, gy1 - hp], fill=GOLD)
+            FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [x, gy1 - hv, x + bw, gy1]})
+            if yr % 2 == 0:
+                text((x, gy1 + 12), str(yr), _font(40), SLATE)
+        text((gx0, top - 20), "Blue: money put in    Gold: interest earned", _font(42), WHITE)
     meta = {
         "illustration_type": f"finance_{chart}_chart_{scene.index}",
         "rendered_headline": head,

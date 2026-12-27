@@ -23,7 +23,7 @@ _DOMAIN_CONFLICTS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
     (("ship", "brigantine", "schooner", "vessel", "sailor", "maritime", "ocean", "sea", "voyage"),
      ("artillery", "cannon", "gun battery", "howitzer", "tank", "military", "army", "soldier", "fortification",
       "coast defence", "coast defense", "naval gun", "warship", "battleship", "ferry", "cruise ship", "container ship",
-      "aircraft", "airplane", "car ", "locomotive", "train")),
+      "aircraft", "airplane", "gunboat", "naval ships", "warships", "car ", "locomotive", "train")),
     (("prison", "escape", "inmate", "prisoner", "alcatraz"),
      ("gift shop", "frank lloyd wright", "morris gift", "hotel", "restaurant", "toy", "lego")),
     (("plant", "photosynthesis", "leaf", "leaves", "chlorophyll"),
