@@ -11,7 +11,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageFont
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from PIL import Image, ImageDraw, ImageFont
 
 from aico.video.models import Scene
 from aico.video.similarity import are_headlines_similar
@@ -32,7 +35,9 @@ _SANS_BOLD_CANDIDATES = (
 )
 
 
-def _load_font(size: int, candidates: tuple[str, ...]) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def _load_font(size: int, candidates: tuple[str, ...]) -> Any:
+    from PIL import ImageFont
+
     for p in candidates:
         if Path(p).is_file():
             try:
@@ -130,7 +135,7 @@ def _wrap_lines(text: str, max_chars: int) -> list[str]:
     return lines[:3]
 
 
-def _draw_compass_rose(draw: ImageDraw.ImageDraw, cx: int, cy: int, r: int, color: tuple[int, int, int, int]) -> None:
+def _draw_compass_rose(draw: Any, cx: int, cy: int, r: int, color: tuple[int, int, int, int]) -> None:
     """Draw a clean vector archival maritime compass rose."""
     draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=3)
     draw.ellipse((cx - int(r * 0.78), cy - int(r * 0.78), cx + int(r * 0.78), cy + int(r * 0.78)), outline=color, width=2)
@@ -150,8 +155,9 @@ def render_archival_editorial_card(
     width: int = 1080,
     height: int = 1920,
     used_headlines: set[str] | None = None,
-) -> tuple[Image.Image, dict[str, Any]]:
+) -> tuple[Any, dict[str, Any]]:
     """Render a crisp, high-contrast archival typographic/date/map card at 2x supersampling."""
+    from PIL import Image, ImageDraw
     eyebrow, headline, subline = _extract_editorial_fact(scene, topic, used_headlines=used_headlines)
     if used_headlines is not None:
         used_headlines.add(headline)

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
 import pytest
-from PIL import Image, ImageDraw
 
 from aico.video.captions import (
     _group_words_into_safe_chunks,
@@ -51,6 +49,10 @@ def test_near_identical_headlines_blocked() -> None:
 
 
 def test_multi_signal_fingerprint_catches_duplicates_and_crops() -> None:
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw
+
     rng = np.random.default_rng(42)
     base_arr = rng.integers(0, 255, size=(360, 360, 3), dtype=np.uint8)
     base_img = Image.fromarray(base_arr, mode="RGB")
@@ -153,6 +155,7 @@ def test_grammar_aware_caption_chunking_fixes_alcohol_barrels_was(tmp_path: Path
 
 
 def test_archival_editorial_cards_are_unique_and_grounded() -> None:
+    pytest.importorskip("PIL")
     used: set[str] = set()
     s1 = Scene(1, "On December 4, 1872, the Mary Celeste was found adrift in the Atlantic.", "ship", ["1872"])
     s2 = Scene(2, "All 1,500 barrels of industrial alcohol remained sealed in the cargo hold.", "barrels", ["barrels"])
@@ -165,6 +168,10 @@ def test_archival_editorial_cards_are_unique_and_grounded() -> None:
 
 
 def test_qc_catches_wikimedia_series_and_doyle_misattribution(tmp_path: Path) -> None:
+    pytest.importorskip("PIL")
+    pytest.importorskip("numpy")
+    from PIL import Image, ImageDraw
+
     imgs = []
     for idx, col in enumerate(((20, 40, 80), (140, 50, 30), (30, 130, 60)), start=1):
         im = Image.new("RGB", (320, 320), col)

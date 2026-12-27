@@ -250,9 +250,10 @@ def _pick_illustration_type(
     # Among semantically matched illustrations, prefer the least-used one that isn't prev_illus
     if matched:
         order = {c: i for i, c in enumerate(matched)}
-        non_prev = [c for c in matched if c != prev_illus] or list(matched)
-        ranked = sorted(non_prev, key=lambda c: (counts.get(c, 0), order[c]))
-        return ranked[0]
+        non_prev = [c for c in matched if c != prev_illus]
+        if non_prev:
+            ranked = sorted(non_prev, key=lambda c: (counts.get(c, 0), order[c]))
+            return ranked[0]
 
     for c in sorted(candidates, key=lambda x: (counts.get(x, 0), candidates.index(x))):
         if c != prev_illus:
@@ -314,6 +315,17 @@ def _extract_scene_headline(
     if "sip" in low or "smooth" in low or "crisp" in low or "taste" in low or "mahogany" in low:
         candidates.append(("SILKY SMOOTH TASTE", "ZERO BITTERNESS"))
         candidates.append(("BOLD CAFE FLAVOR", "CRAFTED COLD BREW"))
+
+    # Narration-grounded 2-3 word headline extracted directly from scene narration (before generic fallback bank)
+    narr_words = [
+        w.strip(".,!?;:\"'()").upper()
+        for w in narr.split()
+        if len(w.strip(".,!?;:\"'()")) >= 3 and w.strip(".,!?;:\"'()").lower() not in _STOPWORDS
+    ]
+    if len(narr_words) >= 2:
+        candidates.append((_trim_words(" ".join(narr_words[:3]), 24), profile.tagline))
+    if len(narr_words) >= 4:
+        candidates.append((_trim_words(" ".join(narr_words[-3:]), 24), profile.tagline))
 
     # Clean category-safe fallback bank so no headline EVER clips mid-phrase or duplicates
     fallback_bank = (

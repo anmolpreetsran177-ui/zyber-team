@@ -12,12 +12,18 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-import numpy as np
-from PIL import Image
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import numpy as np
+    from PIL import Image
 
 
-def compute_dhash(img: Image.Image, hash_size: int = 8) -> int:
+def compute_dhash(img: Any, hash_size: int = 8) -> int:
     """Compute a 64-bit difference hash (dHash) for fast perceptual duplicate detection."""
+    import numpy as np
+    from PIL import Image
+
     gray = img.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.LANCZOS)
     arr = np.asarray(gray, dtype=np.uint8)
     diff = arr[:, :-1] > arr[:, 1:]
@@ -27,8 +33,11 @@ def compute_dhash(img: Image.Image, hash_size: int = 8) -> int:
     return bits
 
 
-def compute_phash(img: Image.Image, hash_size: int = 8, highfreq_factor: int = 4) -> int:
+def compute_phash(img: Any, hash_size: int = 8, highfreq_factor: int = 4) -> int:
     """Compute a 64-bit DCT perceptual hash (pHash) resilient to minor scaling/toning."""
+    import numpy as np
+    from PIL import Image
+
     img_size = hash_size * highfreq_factor
     gray = img.convert("L").resize((img_size, img_size), Image.Resampling.LANCZOS)
     arr = np.asarray(gray, dtype=np.float64)
@@ -53,8 +62,11 @@ def hamming_distance(a: int, b: int) -> int:
     return (a ^ b).bit_count()
 
 
-def compute_hsv_histogram(img: Image.Image, h_bins: int = 12, s_bins: int = 4, v_bins: int = 4) -> np.ndarray:
+def compute_hsv_histogram(img: Any, h_bins: int = 12, s_bins: int = 4, v_bins: int = 4) -> Any:
     """Compute an L2-normalized 3D HSV color histogram for tone/palette similarity."""
+    import numpy as np
+    from PIL import Image
+
     hsv = img.convert("HSV").resize((96, 96), Image.Resampling.BILINEAR)
     arr = np.asarray(hsv, dtype=np.uint8)
     h = (arr[:, :, 0].astype(np.int32) * h_bins) // 256
@@ -68,10 +80,12 @@ def compute_hsv_histogram(img: Image.Image, h_bins: int = 12, s_bins: int = 4, v
     return hist
 
 
-def _compute_orb_descriptors(img: Image.Image, max_features: int = 250) -> Any | None:
+def _compute_orb_descriptors(img: Any, max_features: int = 250) -> Any | None:
     """Compute OpenCV ORB descriptors for crop/sub-image duplicate detection (graceful None if cv2 unavailable)."""
     try:
         import cv2  # type: ignore[import-untyped]
+        import numpy as np
+        from PIL import Image
     except Exception:
         return None
     try:
@@ -89,7 +103,7 @@ def _compute_orb_descriptors(img: Image.Image, max_features: int = 250) -> Any |
 class ImageFingerprint:
     dhash: int
     phash: int
-    hsv_hist: np.ndarray
+    hsv_hist: Any
     orb_descriptors: Any | None = None
 
 
@@ -104,7 +118,7 @@ class SimilarityResult:
     orb_match_ratio: float = 0.0
 
 
-def compute_image_fingerprint(img: Image.Image, *, with_orb: bool = True) -> ImageFingerprint:
+def compute_image_fingerprint(img: Any, *, with_orb: bool = True) -> ImageFingerprint:
     """Compute full multi-signal fingerprint (dHash + pHash + HSV histogram + optional ORB)."""
     return ImageFingerprint(
         dhash=compute_dhash(img),
@@ -147,6 +161,8 @@ def compare_fingerprints(
     orb_min_ratio: float = 0.25,
 ) -> SimilarityResult:
     """Compare two ImageFingerprints across perceptual hash, color histogram, and ORB features."""
+    import numpy as np
+
     d_dist = hamming_distance(a.dhash, b.dhash)
     p_dist = hamming_distance(a.phash, b.phash)
     hist_corr = float(np.clip(np.dot(a.hsv_hist, b.hsv_hist), 0.0, 1.0))
