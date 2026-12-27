@@ -151,7 +151,7 @@ def render_finance_scene(
         FINANCE_LAYOUT_LOG.append({"graphic": name, "text": s, "bbox": [round(float(v), 1) for v in bb], "size_px": font.size, "role": role})
 
     kicker = "BUSINESS & FINANCE"
-    text((safe + 16, 80), kicker, _font(48), EMERALD)
+    text((safe + 16, 250), kicker, _font(48), EMERALD)
 
     figs = extract_figures(scene.narration)
     # headline: short phrase from narration without inventing content
@@ -163,7 +163,14 @@ def render_finance_scene(
         hsize -= 1
         hf = _font(hsize)
         hlines = _wrap_px(_headline_text(scene.narration), hf, max_w - 16)
-    y = 140
+    y = 310
+    if len(hlines) > 3:
+        # Never cut a headline mid-phrase: fall back to a shorter complete headline.
+        short = _headline_text(scene.narration).split()
+        short = short[:4]
+        while short and short[-1].lower() in {"your", "the", "a", "of", "on", "in", "to", "and", "you", "means"}:
+            short.pop()
+        hlines = _wrap_px(" ".join(short), hf, max_w - 16)[:3]
     for ln in hlines[:3]:
         text((safe + 16, y), ln, hf, WHITE, role="title")
         y += int(hsize * 1.15)

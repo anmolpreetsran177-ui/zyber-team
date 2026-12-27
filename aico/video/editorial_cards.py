@@ -177,6 +177,21 @@ def _extract_editorial_fact(
     if yr_m:
         candidates.append(f"DOCUMENTED {yr_m.group(1).upper()}")
 
+    _story = f"{topic} {scene.narration}".lower()
+    _edu = any(w in _story for w in ("photosynthesis", "chlorophyll", "plants make"))
+    if _edu:
+        candidates = []
+        _nl = scene.narration.lower()
+        for keys, heads in (
+            (("glucose", "sugar"), ["GLUCOSE: PLANT SUGAR", "SUGAR MADE IN LEAVES"]),
+            (("oxygen",), ["OXYGEN RELEASED", "OXYGEN FOR US TO BREATHE"]),
+            (("chlorophyll", "pigment"), ["CHLOROPHYLL CAPTURES LIGHT", "GREEN PIGMENT IN LEAVES"]),
+            (("photosynthesis",), ["PHOTOSYNTHESIS IN LEAVES", "HOW PLANTS MAKE FOOD"]),
+            (("sunlight", "food"), ["PLANTS MAKE THEIR OWN FOOD", "ENERGY FROM SUNLIGHT"]),
+        ):
+            if any(k in _nl for k in keys):
+                candidates.extend(heads)
+        candidates.extend(["HOW PLANTS MAKE FOOD", "PHOTOSYNTHESIS IN LEAVES", f"PLANT SCIENCE #{scene.index}"])
     # Clean, complete fallback bank (NEVER raw 3-word narration fragments!)
     candidates.extend(
         [

@@ -178,6 +178,6 @@ def archival_subject_reject(story_text: str, candidate_text: str, entities: list
         if any(x in cand for x in ("wreck", "1900", "postcard")):
             return "loose_vessel_match"
         return None
-    if any(p in story for p in ("prison", "alcatraz", "escape")) and any(p in cand for p in ("prison", "penitentiary", "cell", "inmate", "floor plan", "cellhouse", "nara")):
+    if any(p in story for p in ("prison", "alcatraz", "escape")) and any(p in cand for p in ("prison", "penitentiary", "cell", "inmate", "floor plan", "cellhouse", "nara", "handcuff", "mugshot", "mug shot", "wanted")):
         return None
     return "no_subject_anchor"
