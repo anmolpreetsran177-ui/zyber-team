@@ -256,9 +256,11 @@ def _extract_scene_headline(
     candidates: list[tuple[str, str]] = []
     if illus == "stopwatch":
         m = re.search(r"\b(\d+)\s*(?:second|sec|s)\b", low)
-        sec = m.group(1) if m else "30"
-        candidates.append((f"READY IN {sec} SECONDS", "ZERO PREP TIME"))
-        candidates.append(("INSTANT COLD BREW", "CRAFTED IN SECONDS"))
+        if m or any(w in low for w in ("30", "thirty", "second", "seconds")):
+            sec = m.group(1) if m else "30"
+            candidates.append((f"READY IN {sec} SECONDS", "ZERO PREP TIME"))
+        if any(w in low for w in ("instant", "fast", "quick", "rush", "minute")):
+            candidates.append(("INSTANT COLD BREW", "CRAFTED IN SECONDS"))
     if "bottle" in low or "compact" in low or "servings" in low:
         candidates.append(("ONE COMPACT BOTTLE", "14+ SMOOTH SERVINGS"))
     if "bean" in low or "roast" in low or "small-batch" in low:
@@ -677,7 +679,8 @@ def render_brand_scene(
     ss = 2
     W, H = width * ss, height * ss
     # Cycle through 4 genuinely distinct commercial studio layouts so consecutive & non-consecutive scenes never collide perceptually
-    layout_mode = 0 if is_first else (2 if is_last else ((scene.index - 1) % 4))
+    cycle = (scene.index - 1) // 4
+    layout_mode = 0 if is_first else (2 if is_last else ((scene.index - 1 + (1 if cycle >= 2 else 0)) % 4))
     img, is_light = _draw_background(W, H, profile, layout_mode=layout_mode, scene_index=scene.index)
     draw = ImageDraw.Draw(img, "RGBA")
 
@@ -749,7 +752,7 @@ def render_brand_scene(
         m = re.search(r"\b(\d+)\s*(?:second|sec|s)\b", scene.narration.lower())
         sec_lbl = f"{m.group(1)}s" if m else "30s"
         _draw_stopwatch(draw, hero_cx, hero_cy, scale, profile, label=sec_lbl)
-        illus_tags = ["seconds", "30", "fast", "quick", "instant", "time", "morning", "stopwatch", "speed", "ready"]
+        illus_tags = ["seconds", "30", "fast", "quick", "instant", "time", "morning", "stopwatch", "speed", "ready", "minute", "rush", "wait", "slow"]
     elif illus == "benefits":
         pills = _extract_benefit_pills(scene, profile)
         _draw_benefits_cards(draw, hero_cx, hero_cy, scale, profile, pills, is_light)

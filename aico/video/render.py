@@ -207,12 +207,16 @@ def render_script_to_video(
     master_wav, spans = synthesize_scenes(plan.scenes, work / "audio", voice=cfg.voice)
     total_audio_dur = spans[-1][1] if spans else float(cfg.duration)
 
-    # 2. Word-level alignment + ASS captions
+    # 2. Word-level alignment + ASS captions (skip top ASS TitleCard on brand promos since brand cards render their own header)
+    from aico.video.brand_graphics import is_promo_or_brand_topic
+    is_brand_promo = cfg.visual_source == "brand" or (
+        cfg.visual_source == "auto" and is_promo_or_brand_topic(f"{plan.title} {topic_or_script[:140]}", plan.scenes)
+    )
     words = align_words_whisper(master_wav, scenes=plan.scenes, spans=spans)
     ass_path = build_ass_subtitles(
         words,
         work / "captions.ass",
-        title=plan.title,
+        title="" if is_brand_promo else plan.title,
         style=cfg.caption_style,
         width=cfg.width,
         height=cfg.height,
