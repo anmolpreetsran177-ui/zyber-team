@@ -427,7 +427,7 @@ def _render_alt_finance_chart(im, d, text, scene, series, chart, safe, y, width,
     panel = [safe - 30, max(640, int(y + 30 + 58)), width - safe + 30, 1262]
     d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
     FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "panel", "bbox": [float(v) for v in panel]})
-    top = max(y + 80, 720)
+    top = max(y + 80, 720, panel[1] + 36)
     bottom = 1200
     if chart == "progress":
         rows = list(range(0, min(years, 5) + 1))
