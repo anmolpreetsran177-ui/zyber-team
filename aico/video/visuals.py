@@ -1516,6 +1516,11 @@ def acquire_scene_visuals(
                 is_promo=promo_mode,
                 story_text=full_story_text,
             )
+            if ok and promo_mode and brand_profile is not None and getattr(brand_profile, "category", "") == "coffee":
+                _meta = f"{cand.title} {cand.description} {' '.join(cand.tags)} {getattr(cand, 'categories', '')}".lower()
+                if not any(k in _meta for k in ("coffee", "espresso", "latte", "cappuccino", "brew", "cafe", "café", "barista")):
+                    log.info("Product subject gate rejected %s: no coffee subject", cand.title)
+                    ok = False
             if ok and promo_mode:
                 ocr_bad = _ocr_brand_reject(downloaded, cand)
                 if ocr_bad:
@@ -1566,6 +1571,11 @@ def acquire_scene_visuals(
                     is_promo=promo_mode,
                     story_text=full_story_text,
                 )
+                if ok and promo_mode and brand_profile is not None and getattr(brand_profile, "category", "") == "coffee":
+                    _meta = f"{cand.title} {cand.description} {' '.join(cand.tags)} {getattr(cand, 'categories', '')}".lower()
+                    if not any(k in _meta for k in ("coffee", "espresso", "latte", "cappuccino", "brew", "cafe", "café", "barista")):
+                        log.info("Product subject gate rejected %s: no coffee subject", cand.title)
+                        ok = False
                 if ok and promo_mode:
                     ocr_bad = _ocr_brand_reject(downloaded, cand)
                     if ocr_bad:

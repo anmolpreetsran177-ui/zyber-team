@@ -341,7 +341,13 @@ def render_finance_chart_scene(
     gx0, gy0, gx1, gy1 = 250, y + 150, width - safe - 30, 1150
     gy0 = max(gy0, 640)
     panel = [safe - 30, 640, width - safe + 30, 1262]
-    d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
+    if chart != "bar":
+        d.rounded_rectangle(panel, radius=28, fill=(15, 24, 42), outline=(45, 62, 92), width=3)
+    else:
+        # open layout: no panel, faint full-width bands behind the bars
+        for k in range(0, 6):
+            yb = 660 + k * 100
+            d.rectangle([0, yb, width, yb + 48], fill=(58, 30, 66))
     FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "panel", "bbox": [float(v) for v in panel]})
     _chart_axes(d, name, gx0, gy0, gx1, gy1)
     vmax = max(vals) * 1.12
@@ -368,10 +374,10 @@ def render_finance_chart_scene(
             box = [x - bw // 2, py(v), x + bw // 2, gy1]
             d.rectangle(box, fill=col)
             FINANCE_ELEMENT_LOG.append({"graphic": name, "kind": "bar", "bbox": [float(b) for b in box]})
-            if highlight_year is not None and yr == highlight_year:
-                lf = _font(50)
+            if yr % 2 == 1 or (highlight_year is not None and yr == highlight_year):
+                lf = _font(40)
                 lab = f"${v:,.0f}"
-                text((x - lf.getlength(lab) / 2, py(v) - 64), lab, lf, GOLD)
+                text((x - lf.getlength(lab) / 2, py(v) - 52), lab, lf, GOLD if yr == highlight_year else WHITE)
     else:
         pts = [(px(yr), py(v)) for yr, v in enumerate(vals)]
         # shaded area under the curve counts as content
