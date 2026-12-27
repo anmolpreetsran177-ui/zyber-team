@@ -68,3 +68,19 @@ Implemented in `aico/video/similarity.py`, `aico/video/editorial_cards.py`, `aic
   - Audits font size, outline contrast, max line length, and dangling-grammar chunks in QC.
 - **Honest Breakdown Fields on `QCReport`:**
   - `visual_relevance_score`, `duplicate_penalty`, `caption_readability_score`, `transition_check_passed`, `audio_sync_score`, alongside `technical_score`, `creative_score`, and `score = min(technical_score, creative_score)`.
+
+---
+
+## 4. Phase 2 Mandatory Editorial-Language, Slideshow-Cap & Vessel-Type Gates
+Added in `aico/video/grammar.py`, `aico/video/semantic.py`, `aico/video/editorial_cards.py`, `aico/video/brand_graphics.py`, and `aico/video/qc.py`:
+1. **Offline Grammar & Article Agreement Gate (`aico/video/grammar.py`):**
+   - Zero-cost, offline deterministic rule engine checking `a`/`an` phonetic agreement across narrations, headlines, and joined ASS captions (catches `"A ULTRA POTENT COLD"`).
+   - Flags ungrounded commercial hype clichés (`"ultra potent"`, `"magic liquid"`).
+2. **Headline Completeness & Telegraph-Mashup Gate:**
+   - Rejects clipped narration fragments (`"YET THE VESSEL"`, `"INSIDE THE CARGO"`, `"WHAT ACTUALLY HAPPENED"`) and stopword-stripped imperative mashups (`"ADD SPLASH OAT"`).
+3. **Checklist / Benefit-Pill Deduplication Gate:**
+   - Hard-fails promo renders if checklist items repeat across cards (`"ZERO HARSH CRASH"` twice) or duplicate their own scene headline.
+4. **Documentary Editorial-Card Cap (<=25% target, >35% hard-fail):**
+   - Prevents documentaries from becoming text-card slideshows; expands archival sourcing with contextual Wikimedia Commons categories (brigantines, period Atlantic/Azores/Gibraltar maps, barrels, logbooks) and Library of Congress Public Domain prints.
+5. **Era & Vessel-Type Specificity Guard:**
+   - Blocks late 3/4-masted full-rigged clippers, modern tall-ship festival replicas, 20th-century ocean-liner interiors, museum display cases with printed wall plaques, and modern Flickr boat photos in pre-1920 historical documentaries.

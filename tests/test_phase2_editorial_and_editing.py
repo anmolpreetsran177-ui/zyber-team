@@ -188,6 +188,7 @@ def test_qc_fails_repeated_checklist_and_article_error_and_slideshow_ratio(tmp_p
                 },
             )
         )
+    pytest.importorskip("numpy")
     score, passed, issues, metrics = _run_creative_qc(
         video_path=tmp_path / "dummy.mp4",
         scenes=doc_scenes,

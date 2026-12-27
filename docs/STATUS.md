@@ -1,10 +1,10 @@
 # Zyber Commercial AI Agency — Verified Status & Evidence Ledger
 
 **Updated:** 2026-12-27 (IST)  
-**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`), `backup-before-directive-v1` (`ba85a1a`)  
+**Backup Tags:** `backup-before-agency-v1` (`d358798`), `backup-before-portfolio-polish` (`6d6e452`), `backup-before-qc-polish-v2` (`c961593`), `backup-before-qc-polish-v3` (`dfc6f71`), `backup-before-directive-v1` (`ba85a1a`), `backup-before-directive-p2` (`c2b1736`)  
 **Live Dashboard & Portfolio:** https://anmolpreetsran177-ui.github.io/zyber-team/ (HTTP 200 verified)  
 **Budget Spent:** $0.00  
-**Unit Tests:** 102/102 passing locally (`pytest -q`); CI green on `main`.
+**Unit Tests:** 107/107 passing locally (`pytest -q`); CI green on `main`.
 
 ---
 
@@ -62,3 +62,18 @@
   - Free-tier Gemini Vision (`gemini-3.5-flash-lite`) still hits occasional HTTP 429 rate limits; strict fallback (`meta_score >= 84`) now blocks unverified off-topic photos when rate-limited, falling back to honest archival editorial cards instead.
   - Product promos for real paying businesses still need **client-supplied product footage** (Phase 4 / Phase 7) rather than generic stock coffee photos + motion graphics.
   - Piper TTS voiceover is clear and $0, though less expressive than paid neural voices.
+
+---
+
+## Phase 2 Engineering Directive — Editorial Language Gate, Archival Expansion & Editing Polish (2026-12-27)
+
+- **Backup Tag:** `backup-before-directive-p2` (`c2b1736`)
+- **Automated Tests:** **107/107 passing locally** (5 new regression tests in `tests/test_phase2_editorial_and_editing.py`), CI green on `main`.
+- **Before-and-After Honest Benchmark Results (Phase 2 Strict Grammar, Slideshow Cap & Vessel-Type Gates):**
+
+| Demo | Phase 1 Render (Re-Scored by Phase 2 QC) | Phase 2 Render (Verified by Frame Inspection) | Key Improvements |
+|---|---|---|---|
+| **Mary Celeste 9:16** | Run `52103640228` — Old QC 97 -> **New QC 38 (FAIL)** (5/12 = 42% cards, fragment titles `INSIDE THE CARGO`, `YET THE VESSEL`, `WHAT ACTUALLY HAPPENED`, late 3-masted clipper) | Run `52107789188` — **98/100 (PASS)** (Tech 100, Creative 98, Editorial Lang 100, Visual Rel 82, 0 duplicates, -15.4 LUFS) | Capped at **3/12 (25%)** varied editorial cards (nautical map, embossed date stamp, dossier) with complete fact titles (`1,701 BARRELS OF ALCOHOL`, `SEAWORTHY AND STOCKED`, `SINGLE LIFEBOAT MISSING`); 9 authentic PD/CC archival visuals (brigantine painting, barrels woodcut, captain's cabin, Atlantic & Gibraltar maps); 0 modern boats/liners/museum displays. |
+| **Apex Coffee Promo 9:16** | Run `52102987560` — Old QC 99 -> **New QC 28 (FAIL)** (`'a ultra'`, `ADD SPLASH OAT`, repeated `ZERO HARSH CRASH` & `SMOOTH CLEAN ENERGY` pills) | Run `52106194909` — **98/100 (PASS)** (Tech 100, Creative 98, Editorial Lang 100, Visual Rel 82, 0 duplicates, 0 repeated checklist pills, -15.2 LUFS) | Fixed `a/an` agreement & hype phrases in scriptgen; eliminated `ADD SPLASH OAT`; 100% unique checklist pills across cards; 2 real iced-coffee B-roll photos + 10 distinct motion-graphics cards. |
+| **Mary Celeste 16:9 Test** | Not previously rendered | Run `52106199688` — **97/100 (PASS)** (1920x1080, 1/8 editorial card, 7 archival visuals, 0 duplicates, -15.8 LUFS) | Verified full 16:9 landscape layout, nautical-map editorial card, and safe 16:9 caption typography. |
+| **Apex Coffee 1:1 Test** | Not previously rendered | Run `52106204288` — **100/100 (PASS)** (1080x1080, 0 duplicates, 0 repeated pills, -15.3 LUFS) | Verified full 1:1 square layout (`SILKY OAT MILK SWIRL`, `BARISTA IN SECONDS`, real iced-coffee B-roll). |
