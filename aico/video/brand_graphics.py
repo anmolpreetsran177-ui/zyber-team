@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from aico.video.models import Scene
+from aico.video.grammar import check_headline_grammar
 from aico.video.similarity import are_headlines_similar
 
 _PROMO_SIGNALS = (
@@ -312,20 +313,16 @@ def _extract_scene_headline(
     if any(w in low for w in ("punch", "bold", "rich", "velvet", "kick", "power", "strong")):
         candidates.append(("BOLD SMOOTH PUNCH", "CRAFTED COLD BREW"))
         candidates.append(("RICH VELVET FLAVOR", "SMALL-BATCH CRAFT"))
+    if any(w in low for w in ("oat", "milk", "almond", "creamer", "swirl", "creamy", "splash", "latte")):
+        candidates.append(("SILKY OAT MILK SWIRL", "CREAMY CAFE FINISH"))
+        candidates.append(("CREAMY CAFE FINISH", "POUR, SWIRL & SIP"))
+        candidates.append(("POUR, SWIRL & SIP", "BARISTA AT HOME"))
+    if any(w in low for w in ("five dollar", "$5", "wasting", "watery", "burnt", "overpriced", "coffee shop")):
+        candidates.append(("SKIP OVERPRICED CAFES", "REAL SMALL-BATCH BREW"))
+        candidates.append(("BETTER THAN CAFE BREW", "ZERO BITTERNESS"))
     if "sip" in low or "smooth" in low or "crisp" in low or "taste" in low or "mahogany" in low:
         candidates.append(("SILKY SMOOTH TASTE", "ZERO BITTERNESS"))
         candidates.append(("BOLD CAFE FLAVOR", "CRAFTED COLD BREW"))
-
-    # Narration-grounded 2-3 word headline extracted directly from scene narration (before generic fallback bank)
-    narr_words = [
-        w.strip(".,!?;:\"'()").upper()
-        for w in narr.split()
-        if len(w.strip(".,!?;:\"'()")) >= 3 and w.strip(".,!?;:\"'()").lower() not in _STOPWORDS
-    ]
-    if len(narr_words) >= 2:
-        candidates.append((_trim_words(" ".join(narr_words[:3]), 24), profile.tagline))
-    if len(narr_words) >= 4:
-        candidates.append((_trim_words(" ".join(narr_words[-3:]), 24), profile.tagline))
 
     # Clean category-safe fallback bank so no headline EVER clips mid-phrase or duplicates
     fallback_bank = (
@@ -352,36 +349,83 @@ def _extract_scene_headline(
 
     for hl, eye in candidates:
         clean_hl = _trim_words(hl, 24)
-        if clean_hl and clean_hl not in used and not any(are_headlines_similar(clean_hl, u) for u in used):
+        if not clean_hl or check_headline_grammar(clean_hl):
+            continue
+        if clean_hl not in used and not any(are_headlines_similar(clean_hl, u) for u in used):
             return clean_hl, _trim_words(eye, 26)
     return _trim_words(f"{profile.short_mark} #{scene.index}", 24), _trim_words(profile.tagline, 26)
 
 
-def _extract_benefit_pills(scene: Scene, profile: BrandProfile) -> list[str]:
+def _extract_benefit_pills(
+    scene: Scene,
+    profile: BrandProfile,
+    *,
+    used_pills: set[str] | None = None,
+    headline: str = "",
+) -> list[str]:
     low = scene.narration.lower()
-    pills: list[str] = []
+    used = used_pills if used_pills is not None else set()
+    hl_norm = re.sub(r"\s+", " ", headline.strip().upper())
+
+    candidates: list[str] = []
+    if any(w in low for w in ("oat", "milk", "creamy", "swirl", "splash")):
+        candidates.extend(["PAIRS WITH OAT MILK", "VELVETY CAFE TEXTURE", "ZERO WATERY DILUTION"])
     if "focus" in low or "laser" in low:
-        pills.append("LASER-SHARP FOCUS")
+        candidates.append("LASER-SHARP FOCUS")
     if "crash" in low or "jitter" in low:
-        pills.append("ZERO AFTERNOON CRASH")
+        candidates.extend(["ZERO AFTERNOON CRASH", "NO JITTERY SPIKES", "STEADY ALL-DAY ENERGY"])
     if "sugar" in low:
-        pills.append("ZERO ADDED SUGAR")
+        candidates.append("ZERO ADDED SUGAR")
     if "smooth" in low or "bitter" in low or "harsh" in low:
-        pills.append("ZERO HARSH BITTERNESS")
+        candidates.append("ZERO HARSH BITTERNESS")
     if "30" in low or "fast" in low or "quick" in low or "second" in low:
-        pills.append("READY IN 30 SECONDS")
+        candidates.append("READY IN 30 SECONDS")
     if "cold" in low or "ice" in low or "concentrate" in low:
-        pills.append("CRAFT COLD BREW")
-    defaults = (
-        ["SMOOTH CLEAN ENERGY", "ZERO HARSH CRASH", "READY IN 30 SECONDS"]
+        candidates.append("CRAFT COLD BREW")
+
+    bank = (
+        [
+            "SMOOTH CLEAN ENERGY",
+            "SINGLE-ORIGIN ARABICA",
+            "SMALL-BATCH ROASTED",
+            "14+ CAFE SERVINGS",
+            "ZERO ADDED SUGAR",
+            "NO MESSY EQUIPMENT",
+            "COLD-STEEPED 18 HOURS",
+            "BARISTA QUALITY AT HOME",
+            "CLEAN SUSTAINED FOCUS",
+            "ZERO HARSH BITTERNESS",
+            "STEADY ALL-DAY ENERGY",
+            "READY IN 30 SECONDS",
+        ]
         if profile.category == "coffee"
-        else ["BUILT FOR RESULTS", "FAST & RELIABLE", "PROVEN QUALITY"]
+        else [
+            "BUILT FOR RESULTS",
+            "FAST & RELIABLE",
+            "PROVEN QUALITY",
+            "ZERO SETUP HASSLE",
+            "DESIGNED TO SCALE",
+            "CONSISTENT PERFORMANCE",
+        ]
     )
-    for d in defaults:
+    candidates.extend(bank)
+
+    pills: list[str] = []
+    for c in candidates:
+        c_norm = re.sub(r"\s+", " ", c.strip().upper())
+        if not c_norm or c_norm in pills or c_norm in used:
+            continue
+        if hl_norm and (c_norm == hl_norm or are_headlines_similar(c_norm, hl_norm)):
+            continue
+        if check_headline_grammar(c_norm):
+            continue
+        pills.append(c_norm)
         if len(pills) >= 3:
             break
-        if d not in pills:
-            pills.append(d)
+
+    # Register chosen pills so later scenes never repeat them
+    for p in pills:
+        used.add(p)
     return pills[:3]
 
 
@@ -773,6 +817,7 @@ def render_brand_scene(
     prev_illus: str = "",
     used_headlines: set[str] | None = None,
     used_illus_counts: dict[str, int] | None = None,
+    used_pills: set[str] | None = None,
 ) -> tuple[Image.Image, dict[str, Any]]:
     """Render a crisp 2x-supersampled commercial brand/motion-graphics frame matched to the scene."""
     ss = 2
@@ -798,7 +843,8 @@ def render_brand_scene(
         used_headlines.add(headline)
 
     is_landscape = width > height
-    scale = (min(W, H) / 1080.0) * (0.58 if is_landscape else 0.92)
+    is_square = abs(width - height) <= 100
+    scale = (min(W, H) / 1080.0) * (0.56 if is_landscape else (0.72 if is_square else 0.92))
 
     text_primary = (*profile.bg_dark, 255) if is_light else (*profile.cream, 255)
     text_eyebrow = (165, 86, 26, 255) if is_light else (*profile.accent_soft, 255)
@@ -862,7 +908,7 @@ def render_brand_scene(
         _draw_stopwatch(draw, hero_cx, hero_cy, scale, profile, label=sec_lbl)
         illus_tags = ["seconds", "30", "fast", "quick", "instant", "time", "morning", "stopwatch", "speed", "ready", "minute", "rush", "wait", "slow"]
     elif illus == "benefits":
-        pills = _extract_benefit_pills(scene, profile)
+        pills = _extract_benefit_pills(scene, profile, used_pills=used_pills, headline=headline)
         _draw_benefits_cards(draw, hero_cx, hero_cy, scale, profile, pills, is_light)
         illus_tags = ["focus", "energy", "smooth", "zero", "crash", "benefits", "clean", "productivity", "quality", "sugar"]
     elif illus == "cta":

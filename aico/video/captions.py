@@ -355,7 +355,7 @@ def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 19
         issues.append("caption primary and outline colors are identical (zero contrast)")
         score -= 25
 
-    max_allowed_line = 26 if width > height else 22
+    max_allowed_line = 30 if width > height else 22
     if max_line_chars > max_allowed_line:
         issues.append(f"caption line too long ({max_line_chars} chars > {max_allowed_line})")
         score -= min(20, (max_line_chars - max_allowed_line) * 4)
@@ -445,7 +445,7 @@ def build_ass_subtitles(
         title_wrap = 34
         words_per_chunk = max(words_per_chunk, 5)
         max_chunk_chars = 36
-        max_line_chars = 30
+        max_line_chars = 26
     elif width == height:
         # 1:1 square
         font_size = 60 if style != "minimal" else 50

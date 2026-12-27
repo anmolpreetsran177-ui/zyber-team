@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from aico.llm.base import ChatMessage, LLMClient
+from aico.video.grammar import clean_promo_copy
 from aico.video.models import Scene, ScriptPlan
 
 
@@ -173,7 +174,7 @@ def generate_script_plan(llm: LLMClient | None, topic_or_script: str, duration: 
         "Requirements:\n"
         "- Scene 1 MUST be a gripping hook delivered in the first 2-3 seconds (6-12 words).\n"
         "- Tell a real, compelling story with concrete details, tension, and a memorable ending.\n"
-        "- Each scene has: narration (8-16 words, plain spoken English, no stage directions, no markdown), "
+        "- Each scene has: narration (8-16 words, grammatically spotless spoken English with correct 'a'/'an' articles, verified historical numbers/dates, no hype clichés like 'ultra potent' or 'magic liquid', no stage directions, no markdown), "
         "visual_prompt (rich cinematic vertical 9:16 scene description, NO text/letters/watermarks in image), "
         "and keywords (2-3 concrete 2-3 word photographic search phrases anchored to the story setting and era — e.g. '19th century sailing ship', 'stormy atlantic ocean', 'wooden ship deck'; NEVER generic domestic terms like 'wooden crates', 'empty hallway', 'cookies', or ambiguous single words like 'money', 'note', 'case').\n"
         "- Respond with ONLY valid JSON matching this schema:\n"
@@ -216,5 +217,10 @@ def generate_script_plan(llm: LLMClient | None, topic_or_script: str, duration: 
     plan_mood = str(parsed.get("mood", mood)).strip().lower()
     if plan_mood not in {"mystery", "documentary", "upbeat"}:
         plan_mood = mood
+    is_promo_txt = plan_mood == "upbeat" or any(
+        w in text.lower() for w in ("promo", "ad", "brand", "roasters", "coffee", "product", "launch")
+    )
+    for sc in scenes:
+        sc.narration = clean_promo_copy(sc.narration, is_promo=is_promo_txt)
     wiki_topic = str(parsed.get("wiki_topic", "")).strip()[:80]
     return ScriptPlan(title=title[:60], hook=scenes[0].narration, mood=plan_mood, scenes=scenes, wiki_topic=wiki_topic)

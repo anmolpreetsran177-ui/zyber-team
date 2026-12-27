@@ -125,6 +125,7 @@ def _run_creative_qc(
     """Evaluate visual relevance, duplicates, attribution, headlines, captions, transitions, licenses, and continuity."""
     from aico.video.brand_graphics import is_promo_or_brand_topic, score_brand_scene_relevance
     from aico.video.captions import audit_ass_readability
+    from aico.video.grammar import audit_editorial_language
     from aico.video.semantic import (
         check_story_continuity,
         check_subject_attribution,
@@ -459,6 +460,34 @@ def _run_creative_qc(
             if sub_res["score"] < 75:
                 issues.append(f"subtitle accuracy low ({sub_res['score']}%, WER={sub_res['wer']})")
                 score -= min(25, (75 - sub_res["score"]) // 2 + 5)
+
+    # 10. Documentary editorial card ratio cap (prevent slideshow documentaries: target <=25% cards)
+    if scenes and not is_promo and len(scenes) >= 6:
+        ed_ratio = round(editorial_card_count / float(len(scenes)), 3)
+        metrics["editorial_card_ratio"] = ed_ratio
+        if ed_ratio > 0.30:
+            issues.append(
+                f"too many archival text cards ({editorial_card_count}/{len(scenes)} = {int(round(ed_ratio * 100))}% > 30% documentary cap)"
+            )
+            score -= min(24, int(round((ed_ratio - 0.25) * 100)))
+            if ed_ratio > 0.35:
+                hard_fail = True
+
+    # 11. Offline grammar, headline-completeness, hype & checklist-repeat gate (mandatory)
+    if scenes:
+        lang_audit = audit_editorial_language(
+            scenes,
+            captions_text=aligned_transcript.strip() or expected_script,
+            is_promo=is_promo,
+        )
+        metrics["editorial_language_score"] = lang_audit["score"]
+        metrics["grammar_issues"] = lang_audit["issues"]
+        metrics["duplicate_checklist_phrases"] = lang_audit["duplicate_checklist_phrases"]
+        if lang_audit["issues"]:
+            issues.extend(lang_audit["issues"])
+            score -= max(0, 100 - int(lang_audit["score"]))
+        if lang_audit["hard_fail"]:
+            hard_fail = True
 
     # Honest scoring for all-graphics commercial promos: cap at 88 when 0 live B-roll photos were mixed in
     if scenes and is_promo and brand_graphic_count == len(scenes) and photo_visual_count == 0 and len(scenes) >= 4:

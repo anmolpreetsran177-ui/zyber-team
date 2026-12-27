@@ -574,6 +574,174 @@ def _fetch_commons_category_media(
     return candidates
 
 
+def _fetch_commons_categories_list(
+    category_titles: list[str],
+    *,
+    per_cat_limit: int = 12,
+    timeout: float = 15.0,
+) -> list[_CandidatePhoto]:
+    """Fetch commercial-safe archival images from a curated list of Wikimedia Commons categories ($0)."""
+    candidates: list[_CandidatePhoto] = []
+    seen_keys: set[str] = set()
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            for idx, cat_title in enumerate(category_titles):
+                if idx > 0:
+                    time.sleep(0.35)
+                resp = _wikimedia_get(
+                    client,
+                    "https://commons.wikimedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "generator": "categorymembers",
+                        "gcmtitle": cat_title,
+                        "gcmnamespace": "6",
+                        "gcmtype": "file",
+                        "gcmlimit": str(per_cat_limit),
+                        "prop": "imageinfo",
+                        "iiprop": "url|extmetadata|size",
+                        "iiurlwidth": "1200",
+                        "format": "json",
+                    },
+                )
+                if not resp or resp.status_code != 200:
+                    continue
+                pages = (resp.json().get("query") or {}).get("pages") or {}
+                for page in pages.values():
+                    infos = page.get("imageinfo") or []
+                    if not infos:
+                        continue
+                    info = infos[0]
+                    title = str(page.get("title", ""))
+                    t_low = title.lower()
+                    if not t_low.endswith((".jpg", ".jpeg", ".png")):
+                        continue
+                    if any(bad in t_low for bad in _REJECT_TITLE_TOKENS):
+                        continue
+                    skey = normalize_source_key(title=title)
+                    if skey and skey in seen_keys:
+                        continue
+                    meta = info.get("extmetadata") or {}
+                    lic_raw = str((meta.get("LicenseShortName") or {}).get("value", ""))
+                    ok_lic, lic_clean = verify_commercial_license(lic_raw)
+                    if not ok_lic:
+                        continue
+                    w = int(info.get("width") or 0)
+                    h = int(info.get("height") or 0)
+                    if not _aspect_ok(w, h):
+                        continue
+                    img_url = info.get("thumburl") or info.get("url") or ""
+                    if not img_url:
+                        continue
+                    author = _strip_html(str((meta.get("Artist") or {}).get("value", "")))[:80]
+                    desc = _strip_html(str((meta.get("ImageDescription") or {}).get("value", "")))
+                    cats = _strip_html(str((meta.get("Categories") or {}).get("value", "")))
+                    if skey:
+                        seen_keys.add(skey)
+                    candidates.append(
+                        _CandidatePhoto(
+                            url=img_url,
+                            title=title,
+                            description=desc,
+                            categories=cats or cat_title,
+                            credit=f"Wikimedia Commons ({cat_title}): {title} ({lic_clean})",
+                            width=w,
+                            height=h,
+                            source="commons_category",
+                            license=lic_clean,
+                            author=author,
+                        )
+                    )
+    except Exception as exc:
+        log.warning("Contextual Commons category fetch failed: %s", exc)
+    return candidates
+
+
+def _fetch_loc_public_domain_media(
+    queries: list[str],
+    *,
+    per_query: int = 8,
+    timeout: float = 15.0,
+) -> list[_CandidatePhoto]:
+    """Fetch verified Public Domain historical engravings, maps & photos from Library of Congress ($0, no API key)."""
+    candidates: list[_CandidatePhoto] = []
+    seen_urls: set[str] = set()
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            for idx, q in enumerate(queries[:3]):
+                if idx > 0:
+                    time.sleep(0.35)
+                resp = client.get(
+                    "https://www.loc.gov/pictures/search/",
+                    params={"q": q, "fo": "json", "c": str(per_query)},
+                    headers={"User-Agent": WIKIMEDIA_USER_AGENT},
+                )
+                if resp.status_code != 200:
+                    continue
+                items = resp.json().get("results") or []
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    title = str(it.get("title") or "").strip()
+                    t_low = title.lower()
+                    if not title or any(bad in t_low for bad in _REJECT_TITLE_TOKENS):
+                        continue
+                    img_obj = it.get("image") or {}
+                    img_url = str(img_obj.get("full") or img_obj.get("thumb") or "").strip()
+                    if not img_url:
+                        continue
+                    if img_url.startswith("//"):
+                        img_url = "https:" + img_url
+                    if not img_url.startswith("http") or img_url in seen_urls:
+                        continue
+                    if img_url.lower().endswith((".svg", ".gif", ".tif", ".tiff")):
+                        continue
+                    seen_urls.add(img_url)
+                    creator = str(it.get("creator") or "Library of Congress").strip()[:80]
+                    subjects = " ".join(str(s) for s in (it.get("subjects") or [])[:5])
+                    candidates.append(
+                        _CandidatePhoto(
+                            url=img_url,
+                            title=title[:140],
+                            description=subjects[:240],
+                            categories="Library of Congress Public Domain",
+                            credit=f"Library of Congress Prints & Photographs: {title[:90]} (Public Domain)",
+                            width=1024,
+                            height=768,
+                            source="loc_pd",
+                            license="Public Domain",
+                            author=creator,
+                        )
+                    )
+    except Exception as exc:
+        log.warning("Library of Congress fetch failed: %s", exc)
+    return candidates
+
+
+def _contextual_archival_sources(full_story_text: str, era: EraContext) -> tuple[list[str], list[str]]:
+    """Return (commons_categories, loc_queries) tailored to a historical documentary's subject & era."""
+    low = full_story_text.lower()
+    cats: list[str] = []
+    loc_qs: list[str] = []
+    if any(w in low for w in ("mary celeste", "brigantine", "atlantic", "ship", "sailor", "maritime", "voyage", "azores", "gibraltar")):
+        cats.extend(
+            [
+                "Category:Brigantines",
+                "Category:Old_maps_of_the_Atlantic_Ocean",
+                "Category:Maps_of_the_Azores",
+                "Category:Old_maps_of_Gibraltar",
+                "Category:Ship_logbooks",
+                "Category:Barrels_in_art",
+                "Category:19th-century_maritime_paintings",
+            ]
+        )
+        loc_qs.extend(["brigantine sailing ship 19th century", "atlantic ocean nautical chart 1870", "wooden barrels cargo ship"])
+    elif era.is_historical:
+        cats.extend(["Category:19th-century_paintings", "Category:Old_maps"])
+        loc_qs.append("19th century historical engraving")
+    return cats, loc_qs
+
+
 def _create_detail_recrop(
     img: Image.Image,
     variant: int,
@@ -1007,7 +1175,7 @@ def _verify_candidate_semantically(
                     if cand.url:
                         vision_rejected_keys.add(cand.url)
                 return False, {}
-        elif cand.source in ("wikipedia", "commons_category") and meta_score >= 48:
+        elif cand.source in ("wikipedia", "commons_category", "loc_pd") and meta_score >= 48:
             # Curated archival image from the exact subject's Wikipedia article / Commons category
             final_rel = min(84, max(72, meta_score + 18))
         elif meta_score < 84:
@@ -1093,6 +1261,7 @@ def acquire_scene_visuals(
     # Build separated pools upfront: curated Wikipedia + Commons Category archival photos vs Openverse
     wiki_pool: list[_CandidatePhoto] = []
     openverse_pool: list[_CandidatePhoto] = []
+    archival_pool: list[_CandidatePhoto] = []
     if not promo_mode and source in ("auto", "wikimedia") and (topic or wiki_topic):
         wiki_cands = _fetch_wikipedia_topic_media(topic, wiki_topic=wiki_topic)
         if wiki_cands:
@@ -1105,6 +1274,18 @@ def acquire_scene_visuals(
             if added_cat:
                 log.info("Loaded %d additional archival files from Commons Category for '%s'", len(added_cat), wiki_topic or topic)
                 wiki_pool.extend(added_cat)
+        if era.is_historical:
+            ctx_cats, loc_qs = _contextual_archival_sources(full_story_text, era)
+            if ctx_cats:
+                ctx_cands = _fetch_commons_categories_list(ctx_cats, per_cat_limit=10)
+                if ctx_cands:
+                    log.info("Loaded %d contextual archival images from %d Commons categories", len(ctx_cands), len(ctx_cats))
+                    archival_pool.extend(ctx_cands)
+            if loc_qs:
+                loc_cands = _fetch_loc_public_domain_media(loc_qs, per_query=6)
+                if loc_cands:
+                    log.info("Loaded %d public-domain archival images from Library of Congress", len(loc_cands))
+                    archival_pool.extend(loc_cands)
 
     if source in ("auto", "openverse", "brand"):
         ov_cands = _fetch_openverse_pool(scenes, max_requests=4)
@@ -1257,6 +1438,8 @@ def acquire_scene_visuals(
     prev_brand_illus = ""
     used_brand_headlines: set[str] = set()
     used_brand_illus_counts: dict[str, int] = {}
+    used_brand_pills: set[str] = set()
+    max_editorial_cards = max(2, int(len(scenes) * 0.25))
 
     with httpx.Client(timeout=18.0, follow_redirects=True) as client:
         for idx, scene in enumerate(scenes):
@@ -1297,6 +1480,7 @@ def acquire_scene_visuals(
                         prev_illus=prev_brand_illus,
                         used_headlines=used_brand_headlines,
                         used_illus_counts=used_brand_illus_counts,
+                        used_pills=used_brand_pills,
                     )
                     prev_brand_illus = str(bmeta.get("illustration_type", ""))
                     fp_br = compute_image_fingerprint(final_img, with_orb=False)
@@ -1412,6 +1596,18 @@ def acquire_scene_visuals(
                     ctx_queries = ["19th century maritime painting", "historic compass nautical chart"]
                 time.sleep(0.5)
                 img, credit, audit = _search_and_verify_wikimedia(client, scene, ctx_queries[:2], min_score=1.2)
+
+            # Tier 6b: Curated era-contextual archival pool (Commons categories + Library of Congress PD)
+            if img is None and source in ("auto", "wikimedia") and archival_pool:
+                img, credit, audit = _pick_from_pool(archival_pool, scene, 1.5, client, top_k=6)
+
+            # Tier 7: If documentary editorial card cap (~25% of scenes) is reached, relax archival pool threshold
+            # so documentaries remain visual-first (>=75% authentic archival visuals) rather than a slideshow
+            if img is None and source in ("auto", "wikimedia") and editorial_card_seq >= max_editorial_cards:
+                if archival_pool:
+                    img, credit, audit = _pick_from_pool(archival_pool, scene, 0.2, client, top_k=8)
+                if img is None and wiki_pool:
+                    img, credit, audit = _pick_from_pool(wiki_pool, scene, 0.5, client, top_k=6)
 
             if img is not None:
                 final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)

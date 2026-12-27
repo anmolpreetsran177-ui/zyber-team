@@ -28,26 +28,46 @@ def _render_scene_clip(
     width: int = 1080,
     height: int = 1920,
     fps: int = 30,
+    is_last: bool = False,
 ) -> Path:
-    """Render one scene image into a smooth Ken Burns motion clip (zoom-in / zoom-out alternating)."""
+    """Render one scene image into a smooth Ken Burns motion clip with varied camera paths."""
     assert scene.image_path is not None
     dur = max(1.2, scene.duration)
     frames = max(int(round(dur * fps)), fps)
-    # Alternate gentle zoom-in and zoom-out for dynamic non-slideshow motion
-    if scene.index % 2 == 1:
-        z_expr = "min(zoom+0.0012,1.16)"
+    src_kind = str((scene.visual_audit or {}).get("source") or "")
+    is_text_card = src_kind in ("brand_graphics", "archival_editorial")
+
+    if is_text_card:
+        # Subtle 4% crisp zoom on typography cards so headlines stay razor-sharp
+        z_expr = "min(zoom+0.0004,1.04)"
         x_expr = "iw/2-(iw/zoom/2)"
         y_expr = "ih/2-(ih/zoom/2)"
     else:
-        z_expr = "if(eq(on,1),1.15,max(zoom-0.0012,1.0))"
-        x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = "ih/2-(ih/zoom/2)"
+        # 4 varied documentary/commercial camera paths: zoom-in, zoom-out, pan-left, pan-right
+        mode = (scene.index - 1) % 4
+        if mode == 0:
+            z_expr = "min(zoom+0.0012,1.15)"
+            x_expr = "iw/2-(iw/zoom/2)"
+            y_expr = "ih/2-(ih/zoom/2)"
+        elif mode == 1:
+            z_expr = "if(eq(on,1),1.14,max(zoom-0.0011,1.0))"
+            x_expr = "iw/2-(iw/zoom/2)"
+            y_expr = "ih/2-(ih/zoom/2)"
+        elif mode == 2:
+            z_expr = "1.10"
+            x_expr = f"(iw-iw/zoom)*(0.25+0.50*on/{frames})"
+            y_expr = "ih/2-(ih/zoom/2)"
+        else:
+            z_expr = "1.10"
+            x_expr = f"(iw-iw/zoom)*(0.75-0.50*on/{frames})"
+            y_expr = "ih/2-(ih/zoom/2)"
 
+    fade_out = f",fade=t=out:st={max(0.1, dur - 0.42):.3f}:d=0.40" if is_last and dur >= 1.5 else ""
     vf = (
         f"scale={width}:{height}:force_original_aspect_ratio=increase,"
         f"crop={width}:{height},"
-        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={frames}:s={width}x{height}:fps={fps},"
-        "format=yuv420p"
+        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={frames}:s={width}x{height}:fps={fps}"
+        f"{fade_out},format=yuv420p"
     )
     cmd = [
         "ffmpeg",
@@ -113,7 +133,7 @@ def _concat_with_xfade(clips: list[Path], durations: list[float], out_mp4: Path,
     for c in clips:
         cmd.extend(["-i", str(c)])
 
-    transitions = ("fade", "smoothleft", "fade", "smoothright", "fade")
+    transitions = ("fade", "dissolve", "smoothleft", "fadeblack", "fade", "smoothright")
     filters: list[str] = []
     cur_label = "[0:v]"
     offset = durations[0] - xfade_dur
@@ -161,10 +181,12 @@ def _mix_audio_and_burn_captions(
 ) -> Path:
     """Mix voice + ducked ambient music, normalize loudness, and burn ASS captions into final MP4."""
     ass_escaped = str(ass_path).replace("\\", "/").replace(":", "\\:")
+    # Real sidechain ducking: music bed ducks cleanly whenever narrator speaks and lifts in pauses
     audio_filter = (
-        f"[1:a]loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=9[voice];"
-        f"[2:a]volume={music_volume:.2f}[bg];"
-        "[voice][bg]amix=inputs=2:duration=first:dropout_transition=1.5[mixed];"
+        f"[1:a]loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=9,asplit=2[voice_main][voice_sc];"
+        f"[2:a]volume={min(0.28, music_volume * 1.25):.2f}[bg_pre];"
+        "[bg_pre][voice_sc]sidechaincompress=threshold=0.03:ratio=5:attack=40:release=300[bg_ducked];"
+        "[voice_main][bg_ducked]amix=inputs=2:duration=first:dropout_transition=1.5[mixed];"
         f"[mixed]loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA=9[aout]"
     )
     cmd = [
@@ -282,6 +304,7 @@ def render_script_to_video(
                 width=cfg.width,
                 height=cfg.height,
                 fps=cfg.fps,
+                is_last=(idx == len(plan.scenes) - 1),
             )
             clips.append(clip_path)
             clip_durs.append(scene.duration)

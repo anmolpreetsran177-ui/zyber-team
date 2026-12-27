@@ -452,6 +452,27 @@ def check_subject_attribution(
         if not has_person_in_scene:
             flags.append("misattributed_portrait:non_person_scene")
 
+    # 3. Vessel-type & era specificity guard (e.g. 1870s two-masted brigantine like Mary Celeste
+    # must NOT be illustrated with a late full-rigged 3/4-masted clipper, steel ship, or modern tall-ship festival photo)
+    topic_blob = f"{topic} {scene.narration} {scene.visual_prompt}".lower()
+    if any(k in topic_blob for k in ("mary celeste", "brigantine")):
+        _WRONG_VESSEL_TERMS = (
+            "full-rigged", "full rigged", "clipper", "four-masted", "four masted",
+            "three-masted", "three masted", "five-masted", "steel-hulled", "iron-hulled",
+            "tall ships race", "sail training", "regatta", "training ship", "replica",
+            "cutty sark", "gorch fock", "amerigo vespucci", "kruzenstern", "sedov",
+            "statsraad lehmkuhl", "christian radich", "dar mlodziezy", "esmeralda",
+            "eagle (wpc", "uscgc eagle", "hms victory", "uss constitution", "hms bounty",
+            "hms endeavour", "mayflower", "santa maria", "titanic", "lusitania",
+            "steamship", "ironclad", "dreadnought", "battleship", "cruiser", "yacht",
+            "windjammer", "barquentine", "four-mast", "three-mast", "20th century ship",
+            "21st century", "modern tall ship",
+        )
+        for bad_v in _WRONG_VESSEL_TERMS:
+            if bad_v in cand_blob:
+                flags.append(f"vessel_mismatch:{bad_v}")
+                break
+
     return len(flags) == 0, flags
 
 
@@ -576,7 +597,7 @@ def inspect_image_with_gemini_vision(
         )
         + "CRITICAL ATTRIBUTION RULE: Distinguish between an AUTHOR/NOVELIST/STORYTELLER/HISTORIAN who later wrote about an event and the ACTUAL historical people involved. "
         + "For example, REJECT a portrait of Arthur Conan Doyle when narrating about the Mary Celeste crew, captain, or voyage (unless the narration explicitly mentions Arthur Conan Doyle). "
-        + "Verify names, places, events, and dates carefully. Also REJECT tight crops showing mostly plain sky, blank wall, or empty background. "
+        + "Verify names, places, events, vessel types, and dates carefully. For 1870s brigantine stories like Mary Celeste, REJECT modern tall-ship festival photographs, steel-hulled ships, or late-era 3/4-masted full-rigged clippers with modern ensigns. Also REJECT tight crops showing mostly plain sky, blank wall, or empty background. "
         + "REJECT images (relevance < 50 or era_match=false) that depict unrelated subjects, wrong historical era "
         "(e.g. modern people on a beach/pier, modern warships, satellite photos, modern cars/buildings in a "
         "pre-1950 story), overgrown forest ruins for an ocean ship, broken museum vases, decorative boxes/souvenirs, "
