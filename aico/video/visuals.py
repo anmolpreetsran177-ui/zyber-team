@@ -57,7 +57,7 @@ _REJECT_TITLE_TOKENS = (
     "headshot", "selfie", "mugshot",
     "ad for", "advertisement", "advert", "commercial ad", "newspaper", "nytimes",
     "gazette", "headline", "magazine", "front page", "page scan", "document",
-    "washing machine", "appliance", "football", "soccer", "crest", "emblem",
+    "washing machine", "appliance", "football", "soccer", "crest", "emblem", "500px", "lifeguard", "bikini", "selfie", "krasnojarsk",
     "cartoon", "comic", "clipart", "vector", "infographic", "brochure", "catalog",
     "catalogue", "menu", "receipt", "ticket stub", "postage", "postcard", "trading card",
     "album cover", "dvd", "vhs", "thumbnail", "oyster bar", "hotel", "motel", "restaurant", "cafe", "storefront", "supermarket",
@@ -785,7 +785,8 @@ def _verify_candidate_semantically(
     era: EraContext,
     used_dhashes: list[int],
     verify_vision: bool = True,
-    min_vision_relevance: int = 65,
+    min_vision_relevance: int = 62,
+    vision_cache: dict[str, Any] | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Hard semantic gate: commercial license + pHash dedup + era check + optional Gemini Vision inspection."""
     ok_lic, lic_clean = verify_commercial_license(cand.license or cand.credit)
@@ -815,14 +816,20 @@ def _verify_candidate_semantically(
     final_rel = meta_score
     depicted = cand.title[:120]
     if verify_vision:
-        verdict = inspect_image_with_gemini_vision(
-            img,
-            scene_narration=scene.narration,
-            visual_prompt=scene.visual_prompt,
-            topic=topic,
-            era_label=era.label,
-            min_relevance=min_vision_relevance,
-        )
+        cache_key = f"{scene.index}:{cand.url}"
+        verdict = vision_cache.get(cache_key) if vision_cache is not None else None
+        if verdict is None:
+            time.sleep(0.35)
+            verdict = inspect_image_with_gemini_vision(
+                img,
+                scene_narration=scene.narration,
+                visual_prompt=scene.visual_prompt,
+                topic=topic,
+                era_label=era.label,
+                min_relevance=min_vision_relevance,
+            )
+            if vision_cache is not None and verdict is not None:
+                vision_cache[cache_key] = verdict
         if verdict is not None:
             vision_verified = True
             final_rel = verdict.relevance_score
@@ -838,6 +845,10 @@ def _verify_candidate_semantically(
                     verdict.reject_reason,
                 )
                 return False, {}
+        elif meta_score < 74:
+            # Vision was unavailable (e.g. quota/offline) — refuse loose metadata matches!
+            log.info("Scene %d rejected unverified candidate '%s' (meta_score=%d < 74)", scene.index, cand.title[:50], meta_score)
+            return False, {}
 
     used_dhashes.append(dhash)
     return True, {
@@ -901,7 +912,7 @@ def acquire_scene_visuals(
         scene: Scene,
         min_threshold: float,
         client: httpx.Client,
-        top_k: int = 6,
+        top_k: int = 3,
         require_scene_match: bool = False,
     ) -> tuple[Image.Image | None, str, dict[str, Any]]:
         scene_toks = _tokenize(f"{scene.narration} {scene.visual_prompt} {' '.join(scene.keywords)}")
@@ -958,7 +969,7 @@ def acquire_scene_visuals(
                     continue
                 scored.append((_score_candidate(c, scene, topic=topic), c))
             scored.sort(key=lambda pair: pair[0], reverse=True)
-            for sc, cand in scored[:4]:
+            for sc, cand in scored[:3]:
                 if sc < min_score:
                     break
                 downloaded = _download_photo(client, cand.url)

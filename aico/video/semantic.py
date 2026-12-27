@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -416,8 +417,12 @@ def inspect_image_with_gemini_vision(
     try:
         with httpx.Client(timeout=timeout) as client:
             resp = client.post(url, params={"key": key}, json=payload)
+            if resp.status_code == 429:
+                log.info("Gemini Vision 429 rate-limit; backing off 3.5s and retrying once")
+                time.sleep(3.5)
+                resp = client.post(url, params={"key": key}, json=payload)
             if resp.status_code != 200:
-                log.warning("Gemini Vision HTTP %s; falling back to local semantic score", resp.status_code)
+                log.warning("Gemini Vision HTTP %s; falling back to strict local semantic gate", resp.status_code)
                 return None
             data = resp.json()
         parts = data["candidates"][0]["content"]["parts"]
