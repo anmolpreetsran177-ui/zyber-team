@@ -127,6 +127,11 @@ class QCReport:
     technical_passed: bool | None = None
     creative_passed: bool | None = None
     creative_issues: list[str] = field(default_factory=list)
+    visual_relevance_score: int = 100
+    duplicate_penalty: int = 0
+    caption_readability_score: int = 100
+    transition_check_passed: bool = True
+    audio_sync_score: int = 100
 
     def __post_init__(self) -> None:
         if self.technical_score is None:

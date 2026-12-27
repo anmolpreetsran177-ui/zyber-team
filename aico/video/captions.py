@@ -8,6 +8,7 @@ import re
 import subprocess
 import textwrap
 from pathlib import Path
+from typing import Any
 
 from aico.logutil import get_logger
 from aico.video.models import Scene, WordTiming
@@ -218,33 +219,163 @@ def _ass_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
+_DANGLING_END_WORDS = frozenset(
+    {
+        "a", "an", "the", "of", "in", "on", "at", "to", "for", "by", "with", "from",
+        "into", "onto", "over", "under", "through", "between", "about",
+        "and", "or", "but", "nor", "so", "yet", "as", "that", "which", "who", "whose",
+        "was", "were", "is", "are", "am", "be", "been", "being",
+        "has", "have", "had", "do", "does", "did", "will", "would", "shall", "should",
+        "can", "could", "may", "might", "must",
+        "my", "your", "his", "her", "its", "our", "their", "this", "these", "those",
+    }
+)
+
+
+def is_dangling_caption_chunk(text: str) -> bool:
+    """Return True if a caption chunk ends on a dangling function/auxiliary word (e.g. 'ALCOHOL BARRELS WAS')."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    if stripped.endswith((".", "!", "?", ";", ":")):
+        return False
+    tokens = stripped.split()
+    if len(tokens) < 2:
+        return False
+    last_clean = re.sub(r"[^a-zA-Z']", "", tokens[-1]).lower()
+    return last_clean in _DANGLING_END_WORDS
+
+
 def _group_words_into_safe_chunks(
     words: list[WordTiming],
     *,
     words_per_chunk: int,
     max_chunk_chars: int,
 ) -> list[list[WordTiming]]:
-    """Group words into readable chunks that never overflow horizontal frame margins."""
-    chunks: list[list[WordTiming]] = []
+    """Group words into readable, grammar-aware chunks that never overflow or end on dangling auxiliaries."""
+    raw_chunks: list[list[WordTiming]] = []
     cur: list[WordTiming] = []
     cur_chars = 0
     for wt in words:
         wlen = len(wt.word.strip())
         projected = cur_chars + (1 if cur else 0) + wlen
         if cur and (len(cur) >= words_per_chunk or projected > max_chunk_chars):
-            chunks.append(cur)
+            raw_chunks.append(cur)
             cur = []
             cur_chars = 0
         cur.append(wt)
         cur_chars += (1 if len(cur) > 1 else 0) + wlen
         ends_sentence = wt.word.endswith((".", "!", "?", ";"))
         if len(cur) >= words_per_chunk or ends_sentence or cur_chars >= max_chunk_chars:
-            chunks.append(cur)
+            raw_chunks.append(cur)
             cur = []
             cur_chars = 0
     if cur:
-        chunks.append(cur)
-    return chunks
+        raw_chunks.append(cur)
+
+    # Grammar-repair pass: shift trailing dangling function/auxiliary word into the next chunk
+    # (fixes broken chunks like "ALCOHOL BARRELS WAS" -> "ALCOHOL BARRELS" + "WAS STILL INTACT")
+    chunks: list[list[WordTiming]] = [list(c) for c in raw_chunks if c]
+    i = 0
+    while i < len(chunks) - 1:
+        ch = chunks[i]
+        joined = " ".join(w.word for w in ch)
+        if len(ch) >= 2 and is_dangling_caption_chunk(joined):
+            moved = ch.pop()
+            nxt = chunks[i + 1]
+            nxt_len = len(" ".join([moved.word] + [w.word for w in nxt]))
+            if len(nxt) < words_per_chunk + 1 and nxt_len <= max_chunk_chars + 6:
+                nxt.insert(0, moved)
+            else:
+                chunks.insert(i + 1, [moved])
+            continue
+        i += 1
+    return [c for c in chunks if c]
+
+
+def audit_ass_readability(ass_path: Path, *, width: int = 1080, height: int = 1920) -> dict[str, Any]:
+    """Audit an ASS subtitle file for font size, outline contrast, line length, and dangling grammar chunks."""
+    if not ass_path.is_file():
+        return {"score": 100, "passed": True, "issues": [], "dangling_chunks": [], "max_line_chars": 0, "font_size": 0}
+
+    text = ass_path.read_text(encoding="utf-8", errors="replace")
+    font_size = 0
+    outline = 0.0
+    primary_col = ""
+    outline_col = ""
+    for line in text.splitlines():
+        if line.startswith(("Style: Caption,", "Style: Default,")):
+            parts = line.split(",")
+            if len(parts) >= 18:
+                try:
+                    font_size = int(float(parts[2]))
+                except ValueError:
+                    pass
+                primary_col = parts[3].strip().upper()
+                outline_col = parts[5].strip().upper()
+                try:
+                    outline = float(parts[16])
+                except ValueError:
+                    pass
+            break
+
+    # Extract unique caption chunks from Default Dialogue lines (ignoring TitleCard)
+    seen_chunks: list[str] = []
+    seen_set: set[str] = set()
+    max_line_chars = 0
+    for line in text.splitlines():
+        if not line.startswith("Dialogue:"):
+            continue
+        parts = line.split(",", 9)
+        if len(parts) < 10 or parts[3].strip() not in ("Caption", "Default"):
+            continue
+        raw_txt = parts[9]
+        # Strip ASS override tags {...}
+        clean_lines = [re.sub(r"\{[^}]*\}", "", seg).strip() for seg in raw_txt.split("\\N")]
+        for cl in clean_lines:
+            if len(cl) > max_line_chars:
+                max_line_chars = len(cl)
+        chunk_plain = re.sub(r"\s+", " ", " ".join(cl for cl in clean_lines if cl)).strip()
+        if chunk_plain and chunk_plain not in seen_set:
+            seen_set.add(chunk_plain)
+            seen_chunks.append(chunk_plain)
+
+    dangling_chunks = [c for c in seen_chunks[:-1] if is_dangling_caption_chunk(c)]
+    issues: list[str] = []
+    score = 100
+
+    min_font = 34 if width > height else 38
+    if font_size and font_size < min_font:
+        issues.append(f"caption font too small ({font_size}px < {min_font}px)")
+        score -= 15
+    if outline < 2.0:
+        issues.append(f"caption outline/contrast too weak (outline={outline})")
+        score -= 12
+    if primary_col and outline_col and primary_col == outline_col:
+        issues.append("caption primary and outline colors are identical (zero contrast)")
+        score -= 25
+
+    max_allowed_line = 26 if width > height else 22
+    if max_line_chars > max_allowed_line:
+        issues.append(f"caption line too long ({max_line_chars} chars > {max_allowed_line})")
+        score -= min(20, (max_line_chars - max_allowed_line) * 4)
+
+    if dangling_chunks:
+        sample = ", ".join(f"'{c}'" for c in dangling_chunks[:3])
+        issues.append(f"broken caption chunk grammar ({len(dangling_chunks)} dangling): {sample}")
+        score -= min(30, len(dangling_chunks) * 10)
+
+    score = max(0, min(100, score))
+    passed = score >= 75 and len(dangling_chunks) == 0 and (not primary_col or primary_col != outline_col)
+    return {
+        "score": score,
+        "passed": passed,
+        "issues": issues,
+        "dangling_chunks": dangling_chunks,
+        "max_line_chars": max_line_chars,
+        "font_size": font_size,
+        "chunk_count": len(seen_chunks),
+    }
 
 
 def _wrap_chunk_lines(

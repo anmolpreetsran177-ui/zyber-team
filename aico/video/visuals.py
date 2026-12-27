@@ -23,9 +23,11 @@ from aico.video.brand_graphics import (
     render_brand_scene,
     score_brand_scene_relevance,
 )
+from aico.video.editorial_cards import render_archival_editorial_card
 from aico.video.semantic import (
     EraContext,
     check_era_and_artifacts,
+    check_subject_attribution,
     compute_dhash,
     detect_story_era,
     inspect_image_with_gemini_vision,
@@ -34,6 +36,12 @@ from aico.video.semantic import (
     score_metadata_relevance,
     verify_commercial_license,
     write_credits_manifest,
+)
+from aico.video.similarity import (
+    ImageFingerprint,
+    compare_fingerprints,
+    compute_image_fingerprint,
+    normalize_series_key,
 )
 
 log = get_logger("aico.video.visuals")
@@ -915,6 +923,7 @@ def _verify_candidate_semantically(
     topic: str,
     era: EraContext,
     used_dhashes: list[int],
+    used_fingerprints: list[ImageFingerprint] | None = None,
     verify_vision: bool = True,
     min_vision_relevance: int = 62,
     vision_cache: dict[str, Any] | None = None,
@@ -927,11 +936,18 @@ def _verify_candidate_semantically(
         log.info("Scene %d rejected candidate '%s': non-commercial/unverified license '%s'", scene.index, cand.title[:50], cand.license)
         return False, {}
 
-    dhash = compute_dhash(img)
-    is_dup, min_dist = is_perceptual_duplicate(dhash, used_dhashes, max_distance=8)
+    fp = compute_image_fingerprint(img, with_orb=True)
+    dhash = fp.dhash
+    is_dup, min_dist = is_perceptual_duplicate(dhash, used_dhashes, max_distance=10)
     if is_dup:
         log.info("Scene %d rejected candidate '%s': perceptual duplicate (d=%d)", scene.index, cand.title[:50], min_dist)
         return False, {}
+    if used_fingerprints:
+        for prev_fp in used_fingerprints:
+            sim = compare_fingerprints(fp, prev_fp)
+            if sim.is_similar:
+                log.info("Scene %d rejected candidate '%s': visual similarity duplicate (%s)", scene.index, cand.title[:50], sim.reason)
+                return False, {}
 
     meta_score, era_ok, flags = score_metadata_relevance(
         scene,
@@ -942,7 +958,13 @@ def _verify_candidate_semantically(
         era=era,
     )
     if not era_ok:
-        log.info("Scene %d rejected candidate '%s': era/artifact flags=%s", scene.index, cand.title[:50], flags)
+        log.info("Scene %d rejected candidate '%s': era/artifact/attribution flags=%s", scene.index, cand.title[:50], flags)
+        if vision_rejected_keys is not None:
+            skey_rej = normalize_source_key(title=cand.title, url=cand.url)
+            if skey_rej:
+                vision_rejected_keys.add(skey_rej)
+            if cand.url:
+                vision_rejected_keys.add(cand.url)
         return False, {}
 
     vision_verified = False
@@ -993,12 +1015,35 @@ def _verify_candidate_semantically(
             log.info("Scene %d rejected unverified candidate '%s' (meta_score=%d < 74)", scene.index, cand.title[:50], meta_score)
             return False, {}
 
+    # Post-vision subject attribution check (catches e.g. Arthur Conan Doyle portrait even if Vision scored it >= 62)
+    attr_ok, attr_flags = check_subject_attribution(
+        scene,
+        topic=topic,
+        title=cand.title,
+        description=f"{cand.description} {' '.join(cand.tags)}",
+        categories=cand.categories,
+        depicted=depicted,
+    )
+    if not attr_ok:
+        log.info("Scene %d rejected candidate '%s': subject attribution mismatch %s", scene.index, cand.title[:50], attr_flags)
+        if vision_rejected_keys is not None:
+            skey_rej = normalize_source_key(title=cand.title, url=cand.url)
+            if skey_rej:
+                vision_rejected_keys.add(skey_rej)
+            if cand.url:
+                vision_rejected_keys.add(cand.url)
+        return False, {}
+
     skey = normalize_source_key(title=cand.title, url=cand.url)
+    ser_key = normalize_series_key(title=cand.title, url=cand.url)
     used_dhashes.append(dhash)
+    if used_fingerprints is not None:
+        used_fingerprints.append(fp)
     return True, {
         "source": cand.source,
         "source_title": cand.title,
         "source_key": skey,
+        "series_key": ser_key,
         "license": lic_clean,
         "commercial_safe": True,
         "url": cand.url,
@@ -1031,11 +1076,12 @@ def acquire_scene_visuals(
     used_urls: set[str] = set()
     used_titles: set[str] = set()
     used_source_keys: set[str] = set()
+    used_series_keys: set[str] = set()
     used_dhashes: list[int] = []
+    used_fingerprints: list[ImageFingerprint] = []
+    used_editorial_headlines: set[str] = set()
     vision_cache: dict[str, Any] = {}
     vision_rejected_keys: set[str] = set()
-    recrop_counts: dict[str, int] = {}
-    approved_raw_photos: list[tuple[int, Image.Image, str, str, dict[str, Any]]] = []
     state: dict[str, Any] = {"pollinations_blocked": False}
 
     full_story_text = f"{topic} {wiki_topic} " + " ".join(s.narration for s in scenes)
@@ -1070,9 +1116,12 @@ def acquire_scene_visuals(
 
     def _is_already_used(cand: _CandidatePhoto) -> bool:
         skey = normalize_source_key(title=cand.title, url=cand.url)
+        ser_key = normalize_series_key(title=cand.title, url=cand.url)
         if cand.url in used_urls or cand.title.strip().lower() in used_titles:
             return True
         if skey and (skey in used_source_keys or skey in vision_rejected_keys):
+            return True
+        if ser_key and ser_key in used_series_keys:
             return True
         if cand.url and cand.url in vision_rejected_keys:
             return True
@@ -1082,8 +1131,11 @@ def acquire_scene_visuals(
         used_urls.add(cand.url)
         used_titles.add(cand.title.strip().lower())
         skey = normalize_source_key(title=cand.title, url=cand.url)
+        ser_key = normalize_series_key(title=cand.title, url=cand.url)
         if skey:
             used_source_keys.add(skey)
+        if ser_key:
+            used_series_keys.add(ser_key)
 
     def _pick_from_pool(
         pool: list[_CandidatePhoto],
@@ -1120,6 +1172,7 @@ def acquire_scene_visuals(
                 topic=topic or wiki_topic,
                 era=era,
                 used_dhashes=used_dhashes,
+                used_fingerprints=used_fingerprints,
                 verify_vision=verify_vision,
                 vision_cache=vision_cache,
                 vision_rejected_keys=vision_rejected_keys,
@@ -1162,6 +1215,7 @@ def acquire_scene_visuals(
                     topic=topic or wiki_topic,
                     era=era,
                     used_dhashes=used_dhashes,
+                    used_fingerprints=used_fingerprints,
                     verify_vision=verify_vision,
                     vision_cache=vision_cache,
                     vision_rejected_keys=vision_rejected_keys,
@@ -1244,8 +1298,10 @@ def acquire_scene_visuals(
                         used_illus_counts=used_brand_illus_counts,
                     )
                     prev_brand_illus = str(bmeta.get("illustration_type", ""))
-                    dhash = compute_dhash(final_img)
+                    fp_br = compute_image_fingerprint(final_img, with_orb=False)
+                    dhash = fp_br.dhash
                     used_dhashes.append(dhash)
+                    used_fingerprints.append(fp_br)
                     rel = score_brand_scene_relevance(scene, bmeta, topic=topic)
                     credit = (
                         f"Scene {scene.index}: Zyber Brand Motion-Graphics "
@@ -1334,54 +1390,64 @@ def acquire_scene_visuals(
                     anchored = [f"{clean_topic} {first_kw}".strip(), clean_topic]
                 img, credit, audit = _search_and_verify_wikimedia(client, scene, anchored, min_score=1.5)
 
+            # Tier 6: Era-appropriate contextual Wikimedia search (period maps, logbooks, maritime/historical art)
+            # so every scene gets a genuinely distinct, non-misleading visual instead of repeating/re-cropping earlier images.
+            if img is None and source in ("auto", "wikimedia") and era.is_historical:
+                low_narr = scene.narration.lower()
+                ctx_queries: list[str] = []
+                if any(w in low_narr for w in ("atlantic", "azores", "gibraltar", "route", "voyage", "ocean", "sea", "miles")):
+                    ctx_queries.extend(["19th century atlantic ocean map", "historic nautical chart"])
+                if any(w in low_narr for w in ("log", "logbook", "entry", "letter", "record", "note", "diary")):
+                    ctx_queries.extend(["historic ship logbook", "19th century handwritten manuscript"])
+                if any(w in low_narr for w in ("lifeboat", "boat", "abandoned", "missing", "escaped", "deck")):
+                    ctx_queries.extend(["19th century wooden lifeboat painting", "sailing ship deck painting"])
+                if any(w in low_narr for w in ("barrel", "cargo", "alcohol", "hold", "provisions", "supplies")):
+                    ctx_queries.extend(["wooden barrels ship cargo", "historic wooden barrels"])
+                if any(w in low_narr for w in ("storm", "wave", "wind", "rough", "gale", "weather")):
+                    ctx_queries.extend(["19th century stormy sea painting", "tall ship storm painting"])
+                if any(w in low_narr for w in ("harbor", "port", "new york", "genoa", "sailed", "depart")):
+                    ctx_queries.extend(["19th century harbor painting", "historic seaport engraving"])
+                if not ctx_queries:
+                    ctx_queries = ["19th century maritime painting", "historic compass nautical chart"]
+                time.sleep(0.5)
+                img, credit, audit = _search_and_verify_wikimedia(client, scene, ctx_queries[:2], min_score=1.2)
+
             if img is not None:
                 final_img = _apply_cinematic_grade(img, width=width, height=height, mood=mood)
-                approved_raw_photos.append((scene.index, img, str(audit.get("source_key", "")), credit, dict(audit)))
-            elif source != "procedural" and approved_raw_photos:
-                # Intentional documentary Ken Burns detail re-crop of an already-approved NON-consecutive on-topic photo
-                # Strictly cap at 1 re-crop per source image (max 2 appearances total) and prefer least-reused scenic/non-portrait assets
-                def _recrop_rank(item: tuple[int, Image.Image, str, str, dict[str, Any]]) -> tuple[int, int, int]:
-                    p_idx, _, p_skey, _, p_audit = item
-                    title_low = f"{p_audit.get('source_title', '')} {p_audit.get('depicted', '')}".lower()
-                    is_portrait = 1 if any(w in title_low for w in ("portrait", "captain", "sir ", "doyle", "seated", "man ", "bust")) else 0
-                    return (recrop_counts.get(p_skey, 0), is_portrait, -int(p_audit.get("relevance_score", 75)))
-
-                recrop_picked = False
-                for p_idx, p_raw, p_skey, p_credit, p_audit in sorted(approved_raw_photos, key=_recrop_rank):
-                    if abs(scene.index - p_idx) < 2 or (p_skey and p_skey == prev_source_key):
-                        continue
-                    if p_skey and recrop_counts.get(p_skey, 0) >= 1:
-                        continue
-                    for variant in range(4):
-                        cand_crop = _create_detail_recrop(p_raw, variant + scene.index, width=width, height=height, mood=mood)
-                        dhash = compute_dhash(cand_crop)
-                        is_dup, _ = is_perceptual_duplicate(dhash, used_dhashes, max_distance=8)
-                        if not is_dup:
-                            final_img = cand_crop
-                            used_dhashes.append(dhash)
-                            if p_skey:
-                                recrop_counts[p_skey] = recrop_counts.get(p_skey, 0) + 1
-                            credit = f"Scene {scene.index}: Detail re-crop of Scene {p_idx} ({p_audit.get('license', 'Public Domain')})"
-                            audit = {
-                                "source": p_audit.get("source", "wikipedia"),
-                                "source_title": p_audit.get("source_title", ""),
-                                "source_key": p_skey,
-                                "license": p_audit.get("license", "Public Domain"),
-                                "commercial_safe": True,
-                                "url": p_audit.get("url", ""),
-                                "author": p_audit.get("author", ""),
-                                "relevance_score": max(72, int(p_audit.get("relevance_score", 76)) - 5),
-                                "era_match": True,
-                                "vision_verified": bool(p_audit.get("vision_verified", False)),
-                                "depicted": f"Detail framing of approved visual: {p_audit.get('depicted', '')}"[:150],
-                                "dhash": f"{dhash:016x}",
-                                "is_recrop": True,
-                                "is_fallback": False,
-                            }
-                            recrop_picked = True
-                            break
-                    if recrop_picked:
-                        break
+            elif source != "procedural":
+                # Honest archival editorial/date/fact card — NEVER repeat or re-crop an earlier photo!
+                final_img, emeta = render_archival_editorial_card(
+                    scene,
+                    topic=topic or wiki_topic,
+                    era_label=era.label,
+                    width=width,
+                    height=height,
+                    used_headlines=used_editorial_headlines,
+                )
+                fp_ed = compute_image_fingerprint(final_img, with_orb=False)
+                dhash = fp_ed.dhash
+                used_dhashes.append(dhash)
+                used_fingerprints.append(fp_ed)
+                rel_ed = 80 if emeta.get("eyebrow") not in ("ARCHIVAL RECORD",) else 76
+                credit = f"Scene {scene.index}: Zyber Archival Editorial Card ({emeta['theme']}: '{emeta['rendered_headline']}') (CC0)"
+                audit = {
+                    "source": "archival_editorial",
+                    "source_title": f"editorial_{emeta['theme']}_{scene.index}",
+                    "source_key": f"editorial_{scene.index}_{emeta['theme']}",
+                    "series_key": f"editorial_{scene.index}_{emeta['theme']}",
+                    "license": "CC0",
+                    "commercial_safe": True,
+                    "url": "",
+                    "author": "Zyber Editorial Studio",
+                    "relevance_score": rel_ed,
+                    "era_match": True,
+                    "vision_verified": False,
+                    "depicted": f"Archival editorial card ({emeta['eyebrow']}): {emeta['rendered_headline']}",
+                    "editorial_meta": emeta,
+                    "dhash": f"{dhash:016x}",
+                    "is_recrop": False,
+                    "is_fallback": False,
+                }
 
             if final_img is None:
                 final_img = generate_procedural_scene(scene, width=width, height=height, mood=mood)

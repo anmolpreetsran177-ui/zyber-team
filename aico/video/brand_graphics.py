@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from aico.video.models import Scene
+from aico.video.similarity import are_headlines_similar
 
 _PROMO_SIGNALS = (
     "promo",
@@ -339,7 +340,7 @@ def _extract_scene_headline(
 
     for hl, eye in candidates:
         clean_hl = _trim_words(hl, 24)
-        if clean_hl and clean_hl not in used:
+        if clean_hl and clean_hl not in used and not any(are_headlines_similar(clean_hl, u) for u in used):
             return clean_hl, _trim_words(eye, 26)
     return _trim_words(f"{profile.short_mark} #{scene.index}", 24), _trim_words(profile.tagline, 26)
 

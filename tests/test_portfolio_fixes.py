@@ -66,17 +66,18 @@ def test_qc_blocks_consecutive_duplicate_source_and_allows_nonconsecutive_recrop
     _, passed_a, issues_a, metrics_a = _run_creative_qc(video_path=tmp_path / "v.mp4", scenes=consec_scenes, title="Mary Celeste")
     assert not passed_a
     assert metrics_a["duplicate_source_pairs"] >= 1
-    assert any("duplicate source asset" in i for i in issues_a)
+    assert any("duplicate source" in i for i in issues_a)
 
+    # Phase 1 strict rule: even non-consecutive re-crops of the same source image are now blocked!
     recrop_scenes = [
         Scene(1, "The brigantine Mary Celeste sailed across the Atlantic ocean.", "ship", ["ship"], image_path=imgs[0], visual_audit={"source": "wikipedia", "source_key": "mary celeste ship", "license": "Public Domain", "commercial_safe": True, "relevance_score": 90, "era_match": True, "is_recrop": False}),
         Scene(2, "Captain Benjamin Briggs vanished without a trace.", "captain", ["captain"], image_path=imgs[1], visual_audit={"source": "wikipedia", "source_key": "captain briggs portrait", "license": "Public Domain", "commercial_safe": True, "relevance_score": 88, "era_match": True, "is_recrop": False}),
         Scene(3, "The empty ship drifted toward the Azores.", "azores", ["ship"], image_path=imgs[2], visual_audit={"source": "wikipedia", "source_key": "mary celeste ship", "license": "Public Domain", "commercial_safe": True, "relevance_score": 84, "era_match": True, "is_recrop": True}),
     ]
     score_b, passed_b, issues_b, metrics_b = _run_creative_qc(video_path=tmp_path / "v.mp4", scenes=recrop_scenes, title="Mary Celeste")
-    assert passed_b, f"Expected non-consecutive recrop to pass, got issues={issues_b}"
-    assert metrics_b["duplicate_source_pairs"] == 0
-    assert score_b >= 80
+    assert not passed_b, f"Expected recrop duplicate to FAIL strict QC, got issues={issues_b}"
+    assert metrics_b["duplicate_source_pairs"] >= 1
+    assert metrics_b["duplicate_penalty"] > 0
 
 
 def test_brand_graphics_detection_rendering_and_honest_qc(tmp_path: Path) -> None:
@@ -324,7 +325,7 @@ def test_qc_flags_excessive_source_reuse_above_two_scenes(tmp_path: Path) -> Non
     ]
     _, _, issues, metrics = _run_creative_qc(video_path=tmp_path / "v.mp4", scenes=scenes, title="Mary Celeste")
     assert metrics["duplicate_source_pairs"] >= 1
-    assert any("excessive_source_reuse" in i for i in issues)
+    assert any("duplicate source" in i or "recrop_duplicate" in i for i in issues)
 
 
 def test_vision_rejected_candidate_is_blacklisted_across_scenes(monkeypatch: pytest.MonkeyPatch) -> None:

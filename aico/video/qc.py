@@ -1,4 +1,14 @@
-"""Automated post-render Technical + Creative/Semantic Quality Control."""
+"""Automated post-render Technical + Creative/Semantic Quality Control.
+
+Enforces mandatory technical AND editorial gates so a video can NEVER pass on technical checks alone:
+- Separate visual_relevance_score (0-100)
+- Multi-signal duplicate visual detection (dHash + pHash + HSV histogram + ORB + source key + Wikimedia series stem + zero re-crop exemption) with explicit duplicate_penalty
+- Identical and near-identical headline blocking across brand and editorial cards
+- Historical subject attribution check (distinguishes authors/storytellers from actual historical people)
+- Caption readability audit (font size, outline contrast, line length, broken dangling-grammar chunks)
+- Scene transition integrity check
+- Audio clarity, loudness (LUFS), silence, A/V sync, and black-frame checks
+"""
 
 from __future__ import annotations
 
@@ -107,59 +117,97 @@ def _run_creative_qc(
     hook: str = "",
     aligned_transcript: str = "",
     verify_subtitles_whisper: bool = False,
+    captions_path: Path | None = None,
+    expected_width: int = 1080,
+    expected_height: int = 1920,
+    video_duration: float | None = None,
 ) -> tuple[int, bool, list[str], dict[str, Any]]:
-    """Evaluate semantic visual relevance, historical era, duplicates, licenses, story continuity, and subtitle accuracy."""
+    """Evaluate visual relevance, duplicates, attribution, headlines, captions, transitions, licenses, and continuity."""
     from aico.video.brand_graphics import is_promo_or_brand_topic, score_brand_scene_relevance
+    from aico.video.captions import audit_ass_readability
     from aico.video.semantic import (
         check_story_continuity,
-        compute_dhash,
+        check_subject_attribution,
         compute_subtitle_accuracy,
-        hamming_distance,
         normalize_source_key,
         verify_commercial_license,
+    )
+    from aico.video.similarity import (
+        ImageFingerprint,
+        are_headlines_similar,
+        compare_fingerprints,
+        compute_image_fingerprint,
+        normalize_series_key,
     )
 
     issues: list[str] = []
     metrics: dict[str, Any] = {}
     score = 100
     hard_fail = False
+    visual_relevance_score = 100
+    duplicate_penalty = 0
+    caption_readability_score = 100
+    transition_check_passed = True
 
     if scenes:
         rel_scores: list[int] = []
         era_failures: list[int] = []
         license_failures: list[int] = []
+        attribution_failures: list[str] = []
         fallback_scenes: list[int] = []
+        recrop_scenes: list[int] = []
         vision_verified_count = 0
         brand_graphic_count = 0
+        editorial_card_count = 0
         photo_visual_count = 0
-        brand_headlines_seen: dict[str, list[int]] = {}
+        rendered_headlines: list[tuple[int, str]] = []
+        brand_illus_seq: list[tuple[int, str]] = []
 
         is_promo = is_promo_or_brand_topic(title or script_text, scenes)
         for s in scenes:
             audit = s.visual_audit or {}
             rel = int(audit.get("relevance_score", 0)) if audit else 0
-            # Never blindly whitelist brand graphics: verify headline & illustration match narration
-            if audit.get("source") == "brand_graphics":
+            src = str(audit.get("source") or "")
+            if src == "brand_graphics":
                 brand_graphic_count += 1
                 brand_meta = audit.get("brand_meta") or {}
                 recomputed = score_brand_scene_relevance(s, brand_meta, topic=title or script_text)
                 rel = min(rel, recomputed) if rel > 0 else recomputed
                 hl_norm = re.sub(r"\s+", " ", str(brand_meta.get("rendered_headline") or "").strip().upper())
                 if hl_norm:
-                    brand_headlines_seen.setdefault(hl_norm, []).append(s.index)
+                    rendered_headlines.append((s.index, hl_norm))
+                illus_t = str(brand_meta.get("illustration_type") or "")
+                if illus_t:
+                    brand_illus_seq.append((s.index, illus_t))
+            elif src == "archival_editorial":
+                editorial_card_count += 1
+                emeta = audit.get("editorial_meta") or {}
+                hl_norm = re.sub(r"\s+", " ", str(emeta.get("rendered_headline") or "").strip().upper())
+                if hl_norm:
+                    rendered_headlines.append((s.index, hl_norm))
             elif audit and not audit.get("is_fallback"):
                 photo_visual_count += 1
-            # If audit wasn't populated (e.g. legacy test), score conservatively
+                # Re-verify subject attribution on every real photo/painting scene
+                attr_ok, attr_flags = check_subject_attribution(
+                    s,
+                    topic=title or script_text,
+                    title=str(audit.get("source_title") or s.source_credit or ""),
+                    description=str(audit.get("depicted") or ""),
+                    depicted=str(audit.get("depicted") or ""),
+                )
+                if not attr_ok:
+                    attribution_failures.append(f"S{s.index}({','.join(attr_flags)})")
+
             if not audit:
-                if s.image_path and s.image_path.is_file():
-                    rel = 70
-                else:
-                    rel = 0
+                rel = 70 if (s.image_path and s.image_path.is_file()) else 0
+
             rel_scores.append(rel)
             if audit.get("vision_verified"):
                 vision_verified_count += 1
             if audit.get("is_fallback"):
                 fallback_scenes.append(s.index)
+            if audit.get("is_recrop"):
+                recrop_scenes.append(s.index)
             if audit and not audit.get("era_match", True):
                 era_failures.append(s.index)
             lic = str(audit.get("license", ""))
@@ -170,34 +218,68 @@ def _run_creative_qc(
 
         avg_rel = round(sum(rel_scores) / max(1, len(rel_scores)), 1)
         min_rel = min(rel_scores) if rel_scores else 0
+        visual_relevance_score = int(round(avg_rel))
+        metrics["visual_relevance_score"] = visual_relevance_score
         metrics["visual_relevance_avg"] = avg_rel
         metrics["visual_relevance_min"] = min_rel
         metrics["vision_verified_scenes"] = vision_verified_count
         metrics["fallback_scenes"] = fallback_scenes
+        metrics["recrop_scenes"] = recrop_scenes
         metrics["photo_visuals"] = photo_visual_count
         metrics["brand_graphic_visuals"] = brand_graphic_count
+        metrics["editorial_card_visuals"] = editorial_card_count
 
-        # Block repeated brand headlines across scenes
-        dup_headlines = {hl: idxs for hl, idxs in brand_headlines_seen.items() if len(idxs) > 1}
-        metrics["duplicate_brand_headlines"] = len(dup_headlines)
-        if dup_headlines:
-            hl_str = ", ".join(f"'{hl}'({idxs})" for hl, idxs in list(dup_headlines.items())[:3])
-            issues.append(f"duplicate brand headline(s) across scenes: {hl_str}")
-            score -= min(25, len(dup_headlines) * 15)
+        # 1. Identical & near-identical headline check across ALL graphic/editorial cards
+        dup_headline_pairs: list[str] = []
+        for i in range(len(rendered_headlines)):
+            for j in range(i + 1, len(rendered_headlines)):
+                idx_a, hl_a = rendered_headlines[i]
+                idx_b, hl_b = rendered_headlines[j]
+                if are_headlines_similar(hl_a, hl_b):
+                    dup_headline_pairs.append(f"S{idx_a}('{hl_a}')~S{idx_b}('{hl_b}')")
+        metrics["duplicate_brand_headlines"] = len(dup_headline_pairs)
+        if dup_headline_pairs:
+            issues.append(f"duplicate or near-identical headline(s): {', '.join(dup_headline_pairs[:3])}")
+            duplicate_penalty += min(30, len(dup_headline_pairs) * 15)
+            hard_fail = True
 
-        # Visual relevance directly drives creative score (no inflation!)
+        # Check consecutive identical brand illustration templates
+        consec_illus = [
+            f"S{brand_illus_seq[i][0]}&S{brand_illus_seq[i + 1][0]}({brand_illus_seq[i][1]})"
+            for i in range(len(brand_illus_seq) - 1)
+            if abs(brand_illus_seq[i + 1][0] - brand_illus_seq[i][0]) == 1
+            and brand_illus_seq[i][1] == brand_illus_seq[i + 1][1]
+        ]
+        metrics["consecutive_same_brand_template"] = len(consec_illus)
+        if consec_illus:
+            issues.append(f"consecutive identical brand template(s): {', '.join(consec_illus[:3])}")
+            score -= min(16, len(consec_illus) * 8)
+
+        # 2. Subject attribution / misattributed person gate (mandatory)
+        metrics["attribution_failures"] = attribution_failures
+        if attribution_failures:
+            issues.append(f"misattributed subject/author portrait on {', '.join(attribution_failures[:4])}")
+            score -= min(40, len(attribution_failures) * 25)
+            visual_relevance_score = max(0, visual_relevance_score - len(attribution_failures) * 15)
+            metrics["visual_relevance_score"] = visual_relevance_score
+            hard_fail = True
+
+        # 3. Visual relevance score directly drives creative score + mandatory minimum gates
         if avg_rel < 85:
             penalty = min(40, int(round((85 - avg_rel) * 0.9)))
             score -= penalty
+        if avg_rel < 70:
+            issues.append(f"average visual relevance below mandatory gate ({avg_rel} < 70)")
+            hard_fail = True
         low_scenes = [s.index for s, r in zip(scenes, rel_scores) if r < 60]
+        very_low_scenes = [s.index for s, r in zip(scenes, rel_scores) if r < 55]
         if low_scenes:
             issues.append(f"low visual relevance (<60) on scene(s) {low_scenes}")
             score -= min(25, len(low_scenes) * 8)
-            if len(low_scenes) > max(1, len(scenes) // 3):
+            if len(low_scenes) > max(1, len(scenes) // 3) or very_low_scenes:
                 hard_fail = True
 
         if fallback_scenes:
-            # Procedural blur fallback must NEVER pass in commercial promos/ads
             issues.append(f"procedural atmospheric fallback used on scene(s) {fallback_scenes}")
             if is_promo:
                 score -= min(45, len(fallback_scenes) * 15)
@@ -215,8 +297,8 @@ def _run_creative_qc(
             score -= min(30, len(license_failures) * 15)
             hard_fail = True
 
-        # Perceptual hash + near-black exposure check across scene images
-        dhashes: list[tuple[int, int]] = []
+        # 4. Multi-signal visual similarity (dHash + pHash + HSV histogram + ORB) + near-black exposure check
+        fingerprints: list[tuple[int, str, ImageFingerprint]] = []
         near_black_scenes: list[int] = []
         try:
             import numpy as _np
@@ -225,9 +307,10 @@ def _run_creative_qc(
             for s in scenes:
                 if s.image_path and s.image_path.is_file():
                     with Image.open(s.image_path) as im:
-                        dhashes.append((s.index, compute_dhash(im)))
-                        # Check photo scenes for severely underexposed / near-black visuals
-                        if (s.visual_audit or {}).get("source") != "brand_graphics":
+                        src_t = str((s.visual_audit or {}).get("source") or "")
+                        is_template = src_t in ("brand_graphics", "archival_editorial", "procedural", "procedural_fallback")
+                        fingerprints.append((s.index, src_t, compute_image_fingerprint(im, with_orb=not is_template)))
+                        if src_t not in ("brand_graphics", "archival_editorial"):
                             small = im.convert("RGB").resize((120, 120))
                             arr = _np.asarray(small, dtype=_np.float32)
                             lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
@@ -242,65 +325,107 @@ def _run_creative_qc(
         if near_black_scenes:
             issues.append(f"near-black underexposed visual on scene(s) {near_black_scenes}")
             score -= min(30, len(near_black_scenes) * 15)
+            hard_fail = True
 
-        dup_pairs: list[tuple[int, int, int]] = []
+        dup_pairs: list[tuple[int, int, str]] = []
         consecutive_dups: list[tuple[int, int]] = []
-        for i in range(len(dhashes)):
-            for j in range(i + 1, len(dhashes)):
-                dist = hamming_distance(dhashes[i][1], dhashes[j][1])
-                if dist <= 6:
-                    dup_pairs.append((dhashes[i][0], dhashes[j][0], dist))
-                    if abs(dhashes[j][0] - dhashes[i][0]) == 1:
-                        consecutive_dups.append((dhashes[i][0], dhashes[j][0]))
+        template_sources = {"brand_graphics", "archival_editorial", "procedural", "procedural_fallback"}
+        for i in range(len(fingerprints)):
+            for j in range(i + 1, len(fingerprints)):
+                idx_a, src_a, fp_a = fingerprints[i]
+                idx_b, src_b, fp_b = fingerprints[j]
+                if src_a in template_sources and src_b in template_sources:
+                    d_dist = (fp_a.dhash ^ fp_b.dhash).bit_count()
+                    if d_dist <= 4:
+                        dup_pairs.append((idx_a, idx_b, f"template_dhash_match(d={d_dist})"))
+                        if abs(idx_b - idx_a) == 1:
+                            consecutive_dups.append((idx_a, idx_b))
+                    continue
+                sim = compare_fingerprints(fp_a, fp_b)
+                if sim.is_similar:
+                    dup_pairs.append((idx_a, idx_b, sim.reason))
+                    if abs(idx_b - idx_a) == 1:
+                        consecutive_dups.append((idx_a, idx_b))
 
-        # Also check duplicate source file title / URL (allowing non-consecutive intentional re-crops)
+        # 5. Strict source-key AND Wikimedia series-key duplicate detection (ZERO re-crop exemption!)
         source_dup_pairs: list[tuple[int, int, str]] = []
-        scene_keys: list[tuple[int, str, bool]] = []
+        scene_keys: list[tuple[int, str, str, bool]] = []
         for s in scenes:
             audit = s.visual_audit or {}
+            src_t = str(audit.get("source") or "")
+            if src_t in ("brand_graphics", "archival_editorial", "procedural", "procedural_fallback"):
+                continue
             skey = str(audit.get("source_key") or "").strip()
             if not skey and (audit.get("url") or s.source_credit):
                 skey = normalize_source_key(
                     title=str(audit.get("source_title") or ""),
                     url=str(audit.get("url") or ""),
                 )
-            if skey:
-                scene_keys.append((s.index, skey, bool(audit.get("is_recrop", False))))
-
-        key_occurrences: dict[str, list[int]] = {}
-        for idx_s, sk, _ in scene_keys:
-            key_occurrences.setdefault(sk, []).append(idx_s)
+            ser_key = str(audit.get("series_key") or "").strip()
+            if not ser_key:
+                ser_key = normalize_series_key(
+                    title=str(audit.get("source_title") or skey),
+                    url=str(audit.get("url") or ""),
+                )
+            if skey or ser_key:
+                scene_keys.append((s.index, skey, ser_key, bool(audit.get("is_recrop", False))))
 
         for i in range(len(scene_keys)):
             for j in range(i + 1, len(scene_keys)):
-                idx_a, key_a, recrop_a = scene_keys[i]
-                idx_b, key_b, recrop_b = scene_keys[j]
-                if key_a == key_b:
-                    is_consec = abs(idx_b - idx_a) == 1
-                    if is_consec:
-                        source_dup_pairs.append((idx_a, idx_b, "consecutive_same_source"))
+                idx_a, key_a, ser_a, recrop_a = scene_keys[i]
+                idx_b, key_b, ser_b, recrop_b = scene_keys[j]
+                if key_a and key_a == key_b:
+                    why = "consecutive_same_source" if abs(idx_b - idx_a) == 1 else ("recrop_duplicate" if (recrop_a or recrop_b) else "duplicate_source_asset")
+                    source_dup_pairs.append((idx_a, idx_b, why))
+                    if abs(idx_b - idx_a) == 1:
                         consecutive_dups.append((idx_a, idx_b))
-                    elif not (recrop_a or recrop_b):
-                        source_dup_pairs.append((idx_a, idx_b, "duplicate_source_asset"))
-
-        for sk, idxs in key_occurrences.items():
-            if len(idxs) > 2:
-                source_dup_pairs.append((idxs[0], idxs[2], "excessive_source_reuse"))
+                elif ser_a and ser_a == ser_b:
+                    why = "consecutive_same_series" if abs(idx_b - idx_a) == 1 else "duplicate_wikimedia_series"
+                    source_dup_pairs.append((idx_a, idx_b, why))
+                    if abs(idx_b - idx_a) == 1:
+                        consecutive_dups.append((idx_a, idx_b))
 
         metrics["duplicate_visual_pairs"] = len(dup_pairs)
         metrics["duplicate_source_pairs"] = len(source_dup_pairs)
+        metrics["consecutive_duplicate_pairs"] = len(consecutive_dups)
+
         if dup_pairs:
-            pair_str = ", ".join(f"S{a}&S{b}(d={d})" for a, b, d in dup_pairs[:4])
-            issues.append(f"perceptual duplicate visuals detected: {pair_str}")
-            score -= min(25, len(dup_pairs) * 12)
+            pair_str = ", ".join(f"S{a}&S{b}({why})" for a, b, why in dup_pairs[:4])
+            issues.append(f"visual similarity duplicate(s) detected: {pair_str}")
+            duplicate_penalty += min(35, len(dup_pairs) * 15)
+            hard_fail = True
         if source_dup_pairs:
             src_str = ", ".join(f"S{a}&S{b}({why})" for a, b, why in source_dup_pairs[:4])
-            issues.append(f"duplicate source asset visuals detected: {src_str}")
-            score -= min(25, len(source_dup_pairs) * 12)
-        if consecutive_dups:
+            issues.append(f"duplicate source/series asset(s) detected: {src_str}")
+            duplicate_penalty += min(35, len(source_dup_pairs) * 15)
+            hard_fail = True
+        if recrop_scenes and not source_dup_pairs:
+            issues.append(f"re-cropped duplicate scene(s) detected: {recrop_scenes}")
+            duplicate_penalty += min(25, len(recrop_scenes) * 12)
             hard_fail = True
 
-        # Story continuity
+        duplicate_penalty = min(50, duplicate_penalty)
+        metrics["duplicate_penalty"] = duplicate_penalty
+        score -= duplicate_penalty
+
+        # 6. Scene transition integrity check
+        short_scenes = [s.index for s in scenes if float(getattr(s, "duration", 3.5) or 0.0) < 1.2]
+        if short_scenes:
+            transition_check_passed = False
+            issues.append(f"abrupt scene transition(s) < 1.2s on scene(s) {short_scenes}")
+            score -= min(15, len(short_scenes) * 8)
+            hard_fail = True
+        if video_duration is not None and video_duration > 0:
+            total_scene_dur = sum(float(getattr(s, "duration", 0.0) or 0.0) for s in scenes)
+            if total_scene_dur > 0 and abs(total_scene_dur - video_duration) > max(3.5, len(scenes) * 0.35):
+                transition_check_passed = False
+                issues.append(
+                    f"scene transition duration mismatch (scenes={total_scene_dur:.1f}s vs video={video_duration:.1f}s)"
+                )
+                score -= 10
+        metrics["transition_check_passed"] = transition_check_passed
+
+        # 7. Story continuity
         cont = check_story_continuity(scenes, title=title, hook=hook)
         metrics["story_continuity_score"] = cont["score"]
         metrics["story_cohesion"] = cont.get("cohesion", 1.0)
@@ -308,7 +433,20 @@ def _run_creative_qc(
             issues.extend(cont["issues"])
             score -= max(0, (100 - cont["score"]) // 2)
 
-    # Subtitle accuracy check
+    # 8. Caption readability check (font size, contrast, line length, dangling grammar chunks)
+    if captions_path is not None and captions_path.is_file():
+        cap_audit = audit_ass_readability(captions_path, width=expected_width, height=expected_height)
+        caption_readability_score = int(cap_audit["score"])
+        metrics["caption_readability_score"] = caption_readability_score
+        metrics["dangling_caption_chunks"] = cap_audit["dangling_chunks"]
+        metrics["caption_max_line_chars"] = cap_audit["max_line_chars"]
+        if cap_audit["issues"]:
+            issues.extend(cap_audit["issues"])
+            score -= max(0, (100 - caption_readability_score) // 2)
+        if not cap_audit["passed"]:
+            hard_fail = True
+
+    # 9. Subtitle accuracy check
     expected_script = script_text.strip() or (" ".join(s.narration for s in (scenes or [])).strip())
     if expected_script:
         hyp_text = aligned_transcript.strip()
@@ -328,6 +466,10 @@ def _run_creative_qc(
         score = min(score, 88)
 
     score = max(0, min(100, score))
+    metrics["visual_relevance_score"] = visual_relevance_score
+    metrics["duplicate_penalty"] = duplicate_penalty
+    metrics["caption_readability_score"] = caption_readability_score
+    metrics["transition_check_passed"] = transition_check_passed
     passed = score >= 75 and not hard_fail
     return score, passed, issues, metrics
 
@@ -347,10 +489,12 @@ def run_qc(
     aligned_transcript: str = "",
     verify_subtitles_whisper: bool = False,
 ) -> QCReport:
-    """Verify rendered MP4 meets BOTH technical AND creative/semantic quality standards."""
+    """Verify rendered MP4 meets ALL mandatory technical AND editorial quality standards."""
     issues: list[str] = []
     metrics: dict[str, Any] = {}
     tech_score = 100
+    audio_sync_score = 100
+    video_dur: float | None = None
 
     if not video_path.is_file():
         return QCReport(
@@ -362,6 +506,8 @@ def run_qc(
             creative_score=0,
             technical_passed=False,
             creative_passed=False,
+            visual_relevance_score=0,
+            audio_sync_score=0,
         )
 
     size_bytes = video_path.stat().st_size
@@ -370,7 +516,6 @@ def run_qc(
     if size_bytes < 50_000:
         issues.append(f"file too small ({size_bytes} bytes)")
         tech_score -= 40
-    # 50MB limit applies strictly to Telegram bots; for long-form 16:9 (>90s), allow up to 200MB
     size_limit_mb = 200 if max_duration > 120 else 50
     if size_bytes > size_limit_mb * 1024 * 1024:
         issues.append(f"file exceeds {size_limit_mb}MB limit ({metrics['size_mb']} MB)")
@@ -388,6 +533,8 @@ def run_qc(
             creative_score=0,
             technical_passed=False,
             creative_passed=False,
+            visual_relevance_score=0,
+            audio_sync_score=0,
         )
 
     streams = info.get("streams") or []
@@ -413,47 +560,54 @@ def run_qc(
 
     if not astream:
         issues.append("missing audio stream")
-        tech_score -= 40
+        tech_score -= 45
+        audio_sync_score = 0
     else:
         metrics["audio_codec"] = astream.get("codec_name", "")
-        metrics["sample_rate"] = int(astream.get("sample_rate", 0))
+        metrics["sample_rate"] = int(astream.get("sample_rate", 0) or 0)
 
-    fmt_dur = float((info.get("format") or {}).get("duration", 0.0))
-    v_dur = float(vstream.get("duration", fmt_dur)) if vstream else 0.0
-    a_dur = float(astream.get("duration", fmt_dur)) if astream else 0.0
-    metrics["duration"] = round(fmt_dur, 2)
-    metrics["av_sync_diff"] = round(abs(v_dur - a_dur), 3)
-
-    if fmt_dur < min_duration:
-        issues.append(f"duration {fmt_dur:.1f}s < min {min_duration:.1f}s")
+    fmt = info.get("format") or {}
+    dur = float(fmt.get("duration", 0.0) or 0.0)
+    video_dur = dur
+    metrics["duration"] = round(dur, 2)
+    if dur < min_duration:
+        issues.append(f"duration {dur:.1f}s < minimum {min_duration:.1f}s")
         tech_score -= 25
-    elif fmt_dur > max_duration:
-        issues.append(f"duration {fmt_dur:.1f}s > max {max_duration:.1f}s")
+    elif dur > max_duration:
+        issues.append(f"duration {dur:.1f}s > maximum {max_duration:.1f}s")
         tech_score -= 15
 
-    if vstream and astream and abs(v_dur - a_dur) > 0.6:
-        issues.append(f"A/V sync drift {abs(v_dur - a_dur):.2f}s > 0.6s")
-        tech_score -= 25
+    if vstream and astream:
+        vdur = float(vstream.get("duration", dur) or dur)
+        adur = float(astream.get("duration", dur) or dur)
+        sync_diff = abs(vdur - adur)
+        metrics["av_sync_diff"] = round(sync_diff, 3)
+        if sync_diff > 0.35:
+            issues.append(f"A/V sync drift {sync_diff:.2f}s > 0.35s")
+            tech_score -= 20
+            audio_sync_score -= 35
 
     if captions_path is not None:
-        if not captions_path.is_file() or "Dialogue:" not in captions_path.read_text(encoding="utf-8", errors="ignore"):
+        if not captions_path.is_file() or captions_path.stat().st_size < 100:
             issues.append("captions file missing or empty")
-            tech_score -= 20
+            tech_score -= 15
         else:
             metrics["captions"] = "burned-in ASS"
 
     if astream:
         lufs = _measure_lufs(video_path)
         if lufs is not None:
-            metrics["lufs"] = round(lufs, 2)
+            metrics["lufs"] = round(lufs, 1)
             if lufs < -22.0 or lufs > -10.0:
-                issues.append(f"loudness {lufs:.1f} LUFS out of target range [-22, -10]")
+                issues.append(f"loudness {lufs:.1f} LUFS outside target [-22, -10]")
                 tech_score -= 15
+                audio_sync_score -= 20
         silences = _detect_long_silence(video_path)
         metrics["long_silences"] = len(silences)
         if silences:
             issues.append(f"detected {len(silences)} long silence(s) >= 2.0s (max {max(silences):.1f}s)")
             tech_score -= 15
+            audio_sync_score -= 25
 
     if vstream:
         blacks = _detect_black_frames(video_path)
@@ -462,13 +616,14 @@ def run_qc(
             issues.append(f"detected {len(blacks)} black-frame segment(s) >= 0.45s (max {max(blacks):.1f}s)")
             tech_score -= 25
 
+    audio_sync_score = max(0, min(100, audio_sync_score))
+    metrics["audio_sync_score"] = audio_sync_score
     tech_score = max(0, tech_score)
     tech_passed = tech_score >= 75 and not any(
         k in " ".join(issues) for k in ("missing", "resolution", "black-frame", "file too small")
     )
 
-    # Creative / Semantic QC (runs whenever scenes or script_text are provided)
-    if scenes is not None or script_text.strip():
+    if scenes is not None or script_text.strip() or captions_path is not None:
         creative_score, creative_passed, creative_issues, creative_metrics = _run_creative_qc(
             video_path=video_path,
             scenes=scenes,
@@ -477,16 +632,28 @@ def run_qc(
             hook=hook,
             aligned_transcript=aligned_transcript,
             verify_subtitles_whisper=verify_subtitles_whisper,
+            captions_path=captions_path,
+            expected_width=expected_width,
+            expected_height=expected_height,
+            video_duration=video_dur,
         )
         metrics.update(creative_metrics)
         overall_score = min(tech_score, creative_score)
         overall_passed = tech_passed and creative_passed
+        vis_rel = int(creative_metrics.get("visual_relevance_score", creative_score))
+        dup_pen = int(creative_metrics.get("duplicate_penalty", 0))
+        cap_read = int(creative_metrics.get("caption_readability_score", 100))
+        trans_ok = bool(creative_metrics.get("transition_check_passed", True))
     else:
         creative_score = tech_score
         creative_passed = tech_passed
         creative_issues = []
         overall_score = tech_score
         overall_passed = tech_passed
+        vis_rel = tech_score
+        dup_pen = 0
+        cap_read = 100
+        trans_ok = True
 
     return QCReport(
         passed=overall_passed,
@@ -498,4 +665,92 @@ def run_qc(
         technical_passed=tech_passed,
         creative_passed=creative_passed,
         creative_issues=creative_issues,
+        visual_relevance_score=vis_rel,
+        duplicate_penalty=dup_pen,
+        caption_readability_score=cap_read,
+        transition_check_passed=trans_ok,
+        audio_sync_score=audio_sync_score,
+    )
+
+
+def audit_existing_manifest(
+    credits_json_path: Path,
+    video_path: Path | None = None,
+    *,
+    expected_width: int = 1080,
+    expected_height: int = 1920,
+) -> QCReport:
+    """Re-evaluate an existing rendered video + credits.json using the upgraded Phase 1 detectors."""
+    data = json.loads(credits_json_path.read_text(encoding="utf-8"))
+    title = str(data.get("title") or "")
+    scenes: list[Scene] = []
+    for entry in data.get("scenes") or []:
+        src = str(entry.get("source") or "")
+        depicted = str(entry.get("depicted") or "")
+        hl = str(entry.get("headline") or "")
+        if not hl and src == "brand_graphics" and ":" in depicted:
+            hl = depicted.split(":", 1)[1].strip()
+        illus = ""
+        m_ill = re.search(r"\(([^)]+)\)", depicted)
+        if m_ill and src == "brand_graphics":
+            illus = m_ill.group(1).strip()
+        audit: dict[str, Any] = {
+            "source": src,
+            "source_title": str(entry.get("source_key") or entry.get("credit") or ""),
+            "source_key": str(entry.get("source_key") or ""),
+            "series_key": str(entry.get("series_key") or ""),
+            "license": str(entry.get("license") or ""),
+            "commercial_safe": bool(entry.get("commercial_safe", False)),
+            "url": str(entry.get("url") or ""),
+            "author": str(entry.get("author") or ""),
+            "relevance_score": int(entry.get("relevance_score", 0)),
+            "era_match": bool(entry.get("era_match", True)),
+            "vision_verified": bool(entry.get("vision_verified", False)),
+            "depicted": depicted,
+            "is_recrop": bool(entry.get("is_recrop", False)),
+            "is_fallback": bool(entry.get("is_fallback", False)),
+        }
+        if src == "brand_graphics":
+            audit["brand_meta"] = {"rendered_headline": hl, "illustration_type": illus}
+        elif src == "archival_editorial":
+            audit["editorial_meta"] = {"rendered_headline": hl}
+        scenes.append(
+            Scene(
+                index=int(entry.get("scene", len(scenes) + 1)),
+                narration=str(entry.get("narration") or f"{title} historical event segment {entry.get('scene', len(scenes) + 1)}."),
+                visual_prompt=str(entry.get("visual_prompt") or title),
+                duration=float(entry.get("duration") or 4.0),
+                source_credit=str(entry.get("credit") or ""),
+                visual_audit=audit,
+            )
+        )
+
+    if video_path is not None and video_path.is_file():
+        return run_qc(
+            video_path,
+            expected_width=expected_width,
+            expected_height=expected_height,
+            scenes=scenes,
+            title=title,
+        )
+    c_score, c_passed, c_issues, c_metrics = _run_creative_qc(
+        video_path=credits_json_path,
+        scenes=scenes,
+        title=title,
+    )
+    return QCReport(
+        passed=c_passed,
+        score=c_score,
+        issues=[],
+        metrics=c_metrics,
+        technical_score=100,
+        creative_score=c_score,
+        technical_passed=True,
+        creative_passed=c_passed,
+        creative_issues=c_issues,
+        visual_relevance_score=int(c_metrics.get("visual_relevance_score", c_score)),
+        duplicate_penalty=int(c_metrics.get("duplicate_penalty", 0)),
+        caption_readability_score=int(c_metrics.get("caption_readability_score", 100)),
+        transition_check_passed=bool(c_metrics.get("transition_check_passed", True)),
+        audio_sync_score=100,
     )

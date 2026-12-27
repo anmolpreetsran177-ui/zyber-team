@@ -20,6 +20,10 @@ if TYPE_CHECKING:
 
 from aico.logutil import get_logger
 from aico.video.models import Scene
+from aico.video.similarity import (
+    are_headlines_similar,
+    normalize_series_key,
+)
 
 log = get_logger("aico.video.semantic")
 
@@ -325,6 +329,132 @@ def _content_tokens(text: str) -> set[str]:
     return {w for w in words if w not in _STOPWORDS}
 
 
+
+_AUTHOR_OR_STORYTELLER_TERMS = (
+    "arthur conan doyle",
+    "conan doyle",
+    "novelist",
+    "playwright",
+    "biographer",
+    "screenwriter",
+    "film director",
+    "storyteller",
+    "wrote about",
+    "author of",
+    "science fiction writer",
+    "detective fiction",
+    "jules verne",
+    "edgar allan poe",
+    "herman melville",
+    "washington irving",
+    "charles dickens",
+    "mark twain",
+    "british writers",
+    "scottish writers",
+    "english writers",
+    "american writers",
+    "british novelists",
+    "english novelists",
+    "historians",
+    "journalists",
+)
+
+_NARRATION_AUTHOR_CUES = (
+    "author",
+    "writer",
+    "novelist",
+    "wrote",
+    "written",
+    "fiction",
+    "novel",
+    "book",
+    "storyteller",
+    "doyle",
+    "conan",
+    "poe",
+    "verne",
+    "melville",
+    "historian",
+    "journalist",
+    "filmmaker",
+)
+
+_PERSON_PORTRAIT_TERMS = (
+    "portrait of",
+    "headshot",
+    "by herbert rose",
+    "seated portrait",
+    "photographic portrait",
+    "bust of",
+    "daguerreotype of",
+)
+
+_NARRATION_PERSON_CUES = (
+    "captain",
+    "crew",
+    "sailor",
+    "sailors",
+    "man",
+    "men",
+    "woman",
+    "wife",
+    "daughter",
+    "family",
+    "briggs",
+    "people",
+    "person",
+    "leader",
+    "founder",
+    "inventor",
+    "king",
+    "queen",
+    "president",
+    "suspect",
+    "victim",
+    "detective",
+    "witness",
+    "passenger",
+    "passengers",
+)
+
+
+def check_subject_attribution(
+    scene: Scene,
+    *,
+    topic: str = "",
+    title: str = "",
+    description: str = "",
+    categories: str = "",
+    depicted: str = "",
+) -> tuple[bool, list[str]]:
+    """Verify candidate image depicts the actual subject rather than an unrelated author/storyteller.
+
+    Specifically catches historical misattribution such as using a portrait of Arthur Conan Doyle
+    (who wrote a fictionalized story about the Mary Celeste) to illustrate the ship's crew or captain.
+    """
+    cand_blob = f"{title} {description} {categories} {depicted}".lower()
+    narr_low = f"{scene.narration} {scene.visual_prompt}".lower()
+    flags: list[str] = []
+
+    # 1. Block author/storyteller/historian portraits unless the narration actually discusses that author/writing
+    matched_author_terms = [t for t in _AUTHOR_OR_STORYTELLER_TERMS if t in cand_blob]
+    if matched_author_terms:
+        narration_mentions_author = any(cue in narr_low for cue in _NARRATION_AUTHOR_CUES)
+        # Also allow if the specific surname from the matched term is explicitly in narration
+        if not narration_mentions_author:
+            flags.append(f"misattributed_author:{matched_author_terms[0]}")
+
+    # 2. Block standalone portraits when narration is purely about an object/cargo/location/ship with no person cue
+    if not flags and any(pt in cand_blob for pt in _PERSON_PORTRAIT_TERMS):
+        has_person_in_scene = any(pc in narr_low for pc in _NARRATION_PERSON_CUES) or any(
+            ac in narr_low for ac in _NARRATION_AUTHOR_CUES
+        )
+        if not has_person_in_scene:
+            flags.append("misattributed_portrait:non_person_scene")
+
+    return len(flags) == 0, flags
+
+
 def score_metadata_relevance(
     scene: Scene,
     *,
@@ -340,6 +470,15 @@ def score_metadata_relevance(
     era_ok, flags = check_era_and_artifacts(era_ctx, blob)
     if not era_ok:
         return 15, False, flags
+    attr_ok, attr_flags = check_subject_attribution(
+        scene,
+        topic=topic,
+        title=title,
+        description=description,
+        categories=categories,
+    )
+    if not attr_ok:
+        return 15, False, attr_flags
 
     cand_tokens = _content_tokens(blob)
     scene_tokens = _content_tokens(f"{' '.join(scene.keywords)} {scene.visual_prompt} {scene.narration}")
@@ -435,6 +574,9 @@ def inspect_image_with_gemini_vision(
             if is_promo
             else ""
         )
+        + "CRITICAL ATTRIBUTION RULE: Distinguish between an AUTHOR/NOVELIST/STORYTELLER/HISTORIAN who later wrote about an event and the ACTUAL historical people involved. "
+        + "For example, REJECT a portrait of Arthur Conan Doyle when narrating about the Mary Celeste crew, captain, or voyage (unless the narration explicitly mentions Arthur Conan Doyle). "
+        + "Verify names, places, events, and dates carefully. Also REJECT tight crops showing mostly plain sky, blank wall, or empty background. "
         + "REJECT images (relevance < 50 or era_match=false) that depict unrelated subjects, wrong historical era "
         "(e.g. modern people on a beach/pier, modern warships, satellite photos, modern cars/buildings in a "
         "pre-1950 story), overgrown forest ruins for an ocean ship, broken museum vases, decorative boxes/souvenirs, "
@@ -619,10 +761,26 @@ def write_credits_manifest(
     entries: list[dict[str, Any]] = []
     lines: list[str] = [f"Credits & Licensing — {title or 'Zyber Video'}", "=" * 50, ""]
 
+    cursor_sec = 0.0
     for s in scenes:
         audit = getattr(s, "visual_audit", None) or {}
+        dur_s = round(float(getattr(s, "duration", 0.0) or 0.0), 3)
+        start_s = round(cursor_sec, 3)
+        end_s = round(cursor_sec + dur_s, 3)
+        cursor_sec += dur_s
+        skey = str(audit.get("source_key", "") or "")
+        series_key = str(audit.get("series_key") or normalize_series_key(
+            title=str(audit.get("source_title") or skey),
+            url=str(audit.get("url") or ""),
+        ))
+        brand_meta = audit.get("brand_meta") or audit.get("editorial_meta") or {}
         entry = {
             "scene": s.index,
+            "start_sec": start_s,
+            "end_sec": end_s,
+            "duration": dur_s,
+            "narration": s.narration or "",
+            "visual_prompt": s.visual_prompt or "",
             "source": audit.get("source", "unknown"),
             "credit": s.source_credit or "",
             "license": audit.get("license", "unknown"),
@@ -633,8 +791,10 @@ def write_credits_manifest(
             "era_match": bool(audit.get("era_match", True)),
             "vision_verified": bool(audit.get("vision_verified", False)),
             "depicted": audit.get("depicted", ""),
+            "headline": str(brand_meta.get("rendered_headline") or ""),
             "dhash": audit.get("dhash", ""),
-            "source_key": audit.get("source_key", ""),
+            "source_key": skey,
+            "series_key": series_key,
             "is_recrop": bool(audit.get("is_recrop", False)),
             "is_fallback": bool(audit.get("is_fallback", False)),
         }
