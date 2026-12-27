@@ -1,0 +1,89 @@
+{
+  "generated_at": "2026-12-27T05:53:53+00:00",
+  "demo_notice": "Clearly labeled DEMO DATA \u2014 no real client accounts or private credentials are exposed.",
+  "is_demo_export": true,
+  "pipeline_statuses": [
+    "brief",
+    "research",
+    "strategy",
+    "scripts",
+    "production",
+    "qa",
+    "awaiting_approval",
+    "revisions",
+    "delivered"
+  ],
+  "clients": [
+    {
+      "id": 1,
+      "name": "Apex Coffee Roasters (DEMO BRAND)",
+      "industry": "Specialty Coffee E-Commerce",
+      "platforms": [
+        "youtube_shorts",
+        "instagram_reels",
+        "tiktok"
+      ],
+      "package": "ad_promo",
+      "is_demo": true
+    },
+    {
+      "id": 2,
+      "name": "Maritime History Desk (DEMO)",
+      "industry": "Educational Documentary Media",
+      "platforms": [
+        "youtube_shorts",
+        "youtube_longform"
+      ],
+      "package": "starter_shorts",
+      "is_demo": true
+    },
+    {
+      "id": 3,
+      "name": "Founders Audio Digest (DEMO)",
+      "industry": "B2B Podcasting",
+      "platforms": [
+        "youtube_shorts",
+        "instagram_reels"
+      ],
+      "package": "growth_clips",
+      "is_demo": true
+    }
+  ],
+  "projects": [
+    {
+      "id": 101,
+      "client_id": 2,
+      "title": "The Unsolved Mystery of the Mary Celeste (1872)",
+      "service_type": "starter_shorts",
+      "aspect_ratio": "9:16",
+      "status": "awaiting_approval",
+      "revision_count": 0,
+      "is_demo": true
+    },
+    {
+      "id": 102,
+      "client_id": 1,
+      "title": "Apex Coffee Roasters \u2014 Cold Brew Launch Promo (DEMO)",
+      "service_type": "ad_promo",
+      "aspect_ratio": "9:16",
+      "status": "awaiting_approval",
+      "revision_count": 0,
+      "is_demo": true
+    },
+    {
+      "id": 103,
+      "client_id": 3,
+      "title": "Public-Domain Podcast Vertical Clip Sample (DEMO)",
+      "service_type": "growth_clips",
+      "aspect_ratio": "9:16",
+      "status": "delivered",
+      "revision_count": 0,
+      "is_demo": true
+    }
+  ],
+  "approvals_summary": {
+    "pending": 0,
+    "approved": 0,
+    "rejected": 0
+  }
+}

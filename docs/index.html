@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zyber — Autonomous AI Content &amp; Video Agency</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #121826;
+      --surface-2: #192235;
+      --border: #26324d;
+      --text: #eef2ff;
+      --muted: #94a3b8;
+      --accent: #f59e0b;
+      --accent-2: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f97316;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 64px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 22px; margin-bottom: 28px;
+    }
+    .brand h1 { font-size: 1.8rem; letter-spacing: -0.02em; }
+    .brand h1 span { color: var(--accent); }
+    .brand p { color: var(--muted); font-size: 0.95rem; margin-top: 4px; }
+    .pill {
+      display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 0.78rem;
+      font-weight: 600; background: rgba(245,158,11,0.14); color: var(--accent); border: 1px solid rgba(245,158,11,0.35);
+    }
+    .banner {
+      background: rgba(56,189,248,0.09); border: 1px solid rgba(56,189,248,0.32);
+      border-radius: 10px; padding: 12px 16px; font-size: 0.88rem; color: #bae6fd; margin-bottom: 28px;
+    }
+    h2 { font-size: 1.25rem; margin: 28px 0 14px; color: var(--text); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 18px;
+    }
+    .card h3 { font-size: 1.05rem; margin-bottom: 6px; }
+    .card p, .card li { color: var(--muted); font-size: 0.9rem; }
+    .card ul { padding-left: 18px; margin-top: 8px; }
+    .price { font-size: 1.35rem; font-weight: 700; color: var(--accent); margin: 8px 0; }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.74rem;
+      font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
+      background: var(--surface-2); color: var(--accent-2); border: 1px solid var(--border);
+    }
+    .badge.demo { color: var(--warn); border-color: rgba(249,115,22,0.4); }
+    .badge.ok { color: var(--ok); border-color: rgba(34,197,94,0.4); }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+    footer {
+      margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 0.84rem; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px;
+    }
+    a { color: var(--accent-2); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <h1>Zyber <span>AI Agency</span></h1>
+        <p>13-Agent Autonomous Video Production, Semantic QC &amp; Client Delivery System</p>
+      </div>
+      <div class="pill">$0 Open-Source Stack · Human Approval Gates</div>
+    </header>
+
+    <div class="banner" id="demo-banner">
+      Loading dashboard snapshot from <code>dashboard.json</code>…
+    </div>
+
+    <h2>Live Client Pipeline Dashboard (JSON Export)</h2>
+    <div class="grid" id="kpi-grid"></div>
+
+    <div class="table-wrap" style="margin-top: 16px;">
+      <table>
+        <thead>
+          <tr>
+            <th>Project</th>
+            <th>Client</th>
+            <th>Format</th>
+            <th>Stage</th>
+            <th>Revisions</th>
+          </tr>
+        </thead>
+        <tbody id="projects-body">
+          <tr><td colspan="5" style="color: var(--muted);">Loading projects…</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Commercial Service Packages</h2>
+    <div class="grid">
+      <div class="card">
+        <span class="badge">9:16 Vertical</span>
+        <h3>Shorts, Reels &amp; TikTok</h3>
+        <div class="price">$25 / 5 videos · $49 / 10</div>
+        <p>Script-to-video or podcast clipping with karaoke captions, commercial-safe visuals, and dual Technical + Creative QC.</p>
+        <ul>
+          <li>1080×1920, -15 LUFS normalized audio</li>
+          <li>Verified CC0 / PD / CC-BY credits manifest</li>
+          <li>1 revision round included</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="badge">16:9 Landscape</span>
+        <h3>Long-Form &amp; Documentary</h3>
+        <div class="price">$75 / video (up to 5 min)</div>
+        <p>Researched historical, educational, or explainer videos with historical-era accuracy checks and archival sourcing.</p>
+        <ul>
+          <li>1920×1080 HD, scene-verified visuals</li>
+          <li>Whisper-checked subtitle accuracy</li>
+          <li>Full credits.json + publishing metadata</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="badge">9:16 / 1:1 / 16:9</span>
+        <h3>Business Ads &amp; Product Promos</h3>
+        <div class="price">$49 / 2 ad creatives</div>
+        <p>Hook-driven product promos and branded explainers built from your client brief with clear CTA and brand tone.</p>
+        <ul>
+          <li>2 hook variations for A/B testing</li>
+          <li>Commercial-safe license audit</li>
+          <li>Delivery bundle + schedule draft</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="badge">Monthly Retainer</span>
+        <h3>Podcast Clipping &amp; Social Ops</h3>
+        <div class="price">$119 / mo (24 clips)</div>
+        <p>Turn long-form podcasts and interviews into 24 vertical clips/month with face-tracked framing, captions, and monthly real-data reports.</p>
+        <ul>
+          <li>1 free trial clip before paying</li>
+          <li>Human approval required before posting</li>
+          <li>Real-data KPI reporting (no fake metrics)</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>Verified Demonstration Portfolio</h2>
+    <div class="grid">
+      <div class="card">
+        <span class="badge demo">Demo 1 · Historical Mystery</span>
+        <h3>The Mary Celeste (1872 Ghost Ship)</h3>
+        <p>9:16 vertical Short produced with Zyber's upgraded Semantic Visual QC: historical era guardrails (rejecting satellite maps, modern naval warships, and decorative boxes), perceptual-hash dedup, and commercial license manifest.</p>
+      </div>
+      <div class="card">
+        <span class="badge demo">Demo 2 · Fictional Demo Brand</span>
+        <h3>Apex Coffee Roasters — Cold Brew Promo</h3>
+        <p>9:16 commercial product promo for a clearly labeled fictional demo brand, showcasing hook-first ad scripting, commercial-safe visuals, karaoke captions, and dual-score QC.</p>
+      </div>
+      <div class="card">
+        <span class="badge demo">Demo 3 · Podcast Clipping</span>
+        <h3>Public-Domain Podcast Vertical Clip</h3>
+        <p>9:16 face-tracked vertical clip extracted from a public-domain podcast source using faster-whisper alignment, OpenCV face-centered crop, and wrapped ASS title cards.</p>
+      </div>
+    </div>
+
+    <footer>
+      <div>Zyber Autonomous AI Agency · Built by Anmolpreet Singh · Zero-cost FOSS architecture</div>
+      <div>
+        <a href="https://github.com/anmolpreetsran177-ui/zyber-team">GitHub Repository</a> ·
+        <a href="https://anmolpreetsran177-ui.github.io/trimline-clips-portfolio/">Trimline Clips Portfolio</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    fetch("./dashboard.json")
+      .then(r => r.json())
+      .then(data => {
+        const banner = document.getElementById("demo-banner");
+        banner.innerHTML = "<strong>" + (data.is_demo_export ? "DEMO DATA" : "LIVE SNAPSHOT") + ":</strong> " +
+          data.demo_notice + " <span style='opacity:.75'>(Exported: " + data.generated_at + ")</span>";
+
+        const kpi = document.getElementById("kpi-grid");
+        const kpis = [
+          { label: "Clients", val: data.clients.length },
+          { label: "Tracked Projects", val: data.projects.length },
+          { label: "Pending Approvals", val: data.approvals_summary.pending },
+          { label: "Pipeline Stages", val: data.pipeline_statuses.length }
+        ];
+        kpi.innerHTML = kpis.map(k =>
+          '<div class="card"><p>' + k.label + '</p><div class="price" style="margin-bottom:0">' + k.val + '</div></div>'
+        ).join("");
+
+        const clientMap = {};
+        data.clients.forEach(c => { clientMap[c.id] = c.name; });
+
+        const tbody = document.getElementById("projects-body");
+        tbody.innerHTML = data.projects.map(p =>
+          '<tr>' +
+            '<td><strong>' + p.title + '</strong>' + (p.is_demo ? ' <span class="badge demo">Demo</span>' : '') + '</td>' +
+            '<td>' + (clientMap[p.client_id] || ("Client #" + p.client_id)) + '</td>' +
+            '<td><span class="badge">' + p.aspect_ratio + '</span></td>' +
+            '<td><span class="badge ok">' + p.status + '</span></td>' +
+            '<td>' + p.revision_count + '</td>' +
+          '</tr>'
+        ).join("");
+      })
+      .catch(() => {
+        document.getElementById("demo-banner").textContent = "Could not load dashboard.json.";
+      });
+  </script>
+</body>
+</html>

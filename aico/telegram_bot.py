@@ -171,6 +171,18 @@ class TelegramBot:
             return self._video_queue()
         if cmd == "/video_settings":
             return self._video_settings(arg)
+        if cmd == "/client_new":
+            return self._client_new(arg)
+        if cmd == "/projects":
+            return self._projects()
+        if cmd == "/project_status":
+            return self._project_status(arg)
+        if cmd == "/approvals":
+            return self._approvals()
+        if cmd == "/approve":
+            return self._resolve_approval(arg, "approved")
+        if cmd == "/reject":
+            return self._resolve_approval(arg, "rejected")
         if cmd == "/goal":
             try:
                 cleaned = validate_goal(arg, self.company.settings.max_goal_chars)
@@ -439,6 +451,89 @@ class TelegramBot:
                 return []
             raise RuntimeError(f"Telegram getUpdates failed: {data}")
         return list(data.get("result") or [])
+
+
+    def _client_new(self, arg: str) -> str:
+        from aico.agency.clients import ClientBrief, create_project, onboard_client
+
+        parts = [p.strip() for p in arg.split("|")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            return (
+                "Usage: /client_new <name> | <industry> | [package] | [platforms]\n"
+                "Example: /client_new Apex Coffee | E-Commerce | ad_promo | youtube_shorts,instagram_reels"
+            )
+        name = parts[0]
+        industry = parts[1]
+        package = parts[2] if len(parts) >= 3 and parts[2] else "starter_shorts"
+        platforms = [p.strip() for p in parts[3].split(",") if p.strip()] if len(parts) >= 4 and parts[3] else ["youtube_shorts"]
+        client = onboard_client(
+            self.company.memory,
+            ClientBrief(name=name, industry=industry, package=package, platforms=platforms),
+        )
+        proj = create_project(
+            self.company.memory,
+            client_id=client["id"],
+            title=f"{name} — {package} kickoff",
+            service_type=package,
+        )
+        return (
+            f"Onboarded Client #{client['id']}: {client['name']} ({client['industry']})\n"
+            f"Created Project #{proj['id']} [{proj['status']}] — package={package}, platforms={', '.join(platforms)}"
+        )
+
+    def _projects(self) -> str:
+        from aico.agency.clients import list_projects
+
+        projs = list_projects(self.company.memory)
+        if not projs:
+            return "No agency projects yet. Use /client_new <name> | <industry> to start one."
+        lines = ["Agency Projects:"]
+        for p in projs[:15]:
+            qc = ""
+            if p["qc_technical_score"] is not None:
+                qc = f" | QC tech={p['qc_technical_score']}/creative={p['qc_creative_score']}"
+            lines.append(f"#{p['id']} [{p['status']}] {p['title']} ({p['aspect_ratio']}, rev={p['revision_count']}{qc})")
+        return "\n".join(lines)
+
+    def _project_status(self, arg: str) -> str:
+        from aico.agency.clients import PROJECT_STATUSES, advance_project_status
+
+        parts = arg.split(None, 2)
+        if len(parts) < 2:
+            return f"Usage: /project_status <id> <status> [note]\nStatuses: {', '.join(PROJECT_STATUSES)}"
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            return "Project ID must be an integer."
+        status = parts[1].strip().lower()
+        note = parts[2].strip() if len(parts) >= 3 else ""
+        updated = advance_project_status(self.company.memory, pid, status, note=note)
+        return f"Project #{updated['id']} ({updated['title']}) -> {updated['status']}"
+
+    def _approvals(self) -> str:
+        from aico.approvals import list_approvals
+
+        items = list_approvals(self.company.memory, status="pending", limit=15)
+        if not items:
+            return "No pending approval gates."
+        lines = ["Pending Approval Gates (use /approve <id> or /reject <id>):"]
+        for a in items:
+            lines.append(f"#{a.id} [{a.category}] {a.action_type} (by {a.requested_by}): {a.summary[:100]}")
+        return "\n".join(lines)
+
+    def _resolve_approval(self, arg: str, decision: str) -> str:
+        from aico.approvals import resolve_approval
+
+        parts = arg.split(None, 1)
+        if not parts:
+            return f"Usage: /{'approve' if decision == 'approved' else 'reject'} <id> [note]"
+        try:
+            aid = int(parts[0])
+        except ValueError:
+            return "Approval ID must be an integer."
+        note = parts[1].strip() if len(parts) > 1 else ""
+        req = resolve_approval(self.company.memory, aid, decision=decision, decided_by="owner", note=note)
+        return f"Approval #{req.id} ({req.category}: {req.action_type}) marked {req.status.upper()}."
 
     def _status(self) -> str:
         counts = self.company.memory.counts()
