@@ -2010,6 +2010,9 @@ def acquire_scene_visuals(
             "brand_texts": list(getattr(_bg, "BRAND_LAYOUT_LOG", [])),
             "brand_boxes": list(getattr(_bg, "BRAND_BOX_LOG", [])),
             "ocr_selection_rejects": list(locals().get("ocr_reject_log", [])),
+            "brand_allowed_text": " ".join(
+                str(getattr(locals().get("brand_profile"), k, "") or "") for k in ("brand_name", "short_mark", "tagline", "cta_text")
+            ) if locals().get("brand_profile") is not None else "",
         }
         (out_dir / "layout_log.json").write_text(_json.dumps(layout, indent=1), encoding="utf-8")
     except Exception as exc:

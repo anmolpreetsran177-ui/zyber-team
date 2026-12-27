@@ -350,6 +350,11 @@ def run_pixel_gates(
             pass
         except Exception:
             credits = {}
+        if (vdir / "layout_log.json").is_file():
+            try:
+                allowed += " " + str(_json.loads((vdir / "layout_log.json").read_text()).get("brand_allowed_text") or "")
+            except Exception:
+                pass
         for img in sorted(vdir.glob("scene_*.jpg")):
             try:
                 idx = int(img.stem.split("_")[1])
@@ -370,6 +375,7 @@ def run_pixel_gates(
         lay = vdir / "layout_log.json"
         if lay.is_file():
             data = _json.loads(lay.read_text())
+            allowed += " " + str(data.get("brand_allowed_text") or "")
             fin_scenes = {f"S{i}" for i, c in credits.items() if str(c.get("source")) == "finance_graphics"}
             texts = [t for t in data.get("finance_texts", []) if not fin_scenes or t.get("graphic") in fin_scenes]
             boxes = [b for b in data.get("finance_boxes", []) if not fin_scenes or b.get("graphic") in fin_scenes]
