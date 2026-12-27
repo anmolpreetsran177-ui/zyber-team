@@ -89,6 +89,7 @@ Dialogue: 0,0:00:00.00,0:00:02.00,Caption,,0,0,0,,LINE ONE\NLINE TWO\NLINE THREE
 
 
 def test_qc_rejects_blurry_client_footage_shot(tmp_path: Path) -> None:
+    pytest.importorskip("numpy")
     scenes = [
         Scene(
             index=1,
