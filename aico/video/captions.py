@@ -923,6 +923,55 @@ def _prevent_caption_event_overlaps(events: list[str]) -> list[str]:
     return cleaned
 
 
+def _extend_brief_captions(events: list[str], cuts: list[float]) -> list[str]:
+    """Give very brief captions more reading time using adjacent gaps, without crossing scene cuts."""
+    parsed = []
+    for i, ev in enumerate(events):
+        parts = ev.split(",", 9)
+        if ev.startswith("Dialogue:") and len(parts) == 10 and parts[3].strip() in ("Caption", "Default"):
+            parsed.append((i, parts))
+    groups = []
+    for i, parts in parsed:
+        plain = re.sub(r"\{[^}]*\}", "", parts[9])
+        start, end = _ass_to_seconds(parts[1]), _ass_to_seconds(parts[2])
+        if groups:
+            g = groups[-1]
+            previous_end = _ass_to_seconds(g["items"][-1][1][2])
+            if g["text"] == plain and 0 <= start - previous_end <= 0.02:
+                g["items"].append((i, parts))
+                continue
+        groups.append({"text": plain, "items": [(i, parts)]})
+
+    out = list(events)
+    for n, g in enumerate(groups):
+        first, last = g["items"][0][1], g["items"][-1][1]
+        start, end = _ass_to_seconds(first[1]), _ass_to_seconds(last[2])
+        if end - start >= 0.5:
+            continue
+        limit = start + 0.7
+        if n + 1 < len(groups):
+            limit = min(limit, _ass_to_seconds(groups[n + 1]["items"][0][1][1]))
+        for c in cuts:
+            if c > start:
+                limit = min(limit, c)
+                break
+        if limit > end:
+            last[2] = _ass_time(limit)
+            end = _ass_to_seconds(last[2])
+        if end - start < 0.5:
+            lower = max(0.0, end - 0.7)
+            if n > 0:
+                lower = max(lower, _ass_to_seconds(groups[n - 1]["items"][-1][1][2]))
+            previous_cuts = [c for c in cuts if c <= start]
+            if previous_cuts:
+                lower = max(lower, previous_cuts[-1])
+            if lower < start:
+                first[1] = _ass_time(lower)
+        for i, parts in g["items"]:
+            out[i] = ",".join(parts)
+    return out
+
+
 def build_ass_subtitles(
     words: list[WordTiming],
     output_path: Path,
@@ -1090,12 +1139,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     for chunk in chunks:
         disp = list(chunk)
-        if cuts and len(disp) >= 2 and is_dangling_caption_chunk(" ".join(w.word for w in disp)):
-            # A scene-final chunk cannot borrow the next scene's first word; drop the trailing
-            # conjunction so the caption does not end on "AND" / "AS".
-            nxt_cut = [c for c in cuts if disp[-1].end <= c + 0.35 and disp[-1].start < c + 0.35]
-            if nxt_cut:
-                disp = disp[:-1]
+        # Preserve every spoken word, including conjunctions at scene boundaries.
         words_upper = [_ass_escape(w.word.upper()) for w in disp]
         chunk_for_timing = chunk
         line_groups = _wrap_chunk_lines(words_upper, max_line_chars=max_line_chars)
@@ -1150,6 +1194,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             )
 
     events = _prevent_caption_event_overlaps(events)
+    events = _extend_brief_captions(events, cuts)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")

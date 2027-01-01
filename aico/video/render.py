@@ -35,7 +35,7 @@ def _render_scene_clip(
     dur = max(1.2, scene.duration)
     frames = max(int(round(dur * fps)), fps)
     src_kind = str((scene.visual_audit or {}).get("source") or "")
-    is_text_card = src_kind in ("brand_graphics", "archival_editorial")
+    is_text_card = src_kind in ("brand_graphics", "archival_editorial", "finance_graphics")
 
     if is_text_card:
         # Subtle 4% crisp zoom on typography cards so headlines stay razor-sharp

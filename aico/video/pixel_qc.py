@@ -289,6 +289,19 @@ def audit_graphic_pixels(
             continue
         if bb[3] > band_top + 4 and bb[1] < band_bot:
             issues.append(f"{g} {kind} overlaps caption band ({band_top:.0f}-{band_bot:.0f}px): y {bb[1]:.0f}-{bb[3]:.0f}")
+    # A label may sit entirely inside its own bar, but must not cross the edge of a bar.
+    bars = [e for e in (elements or []) if e.get("kind") == "bar"]
+    for t in texts:
+        tb = [float(v) for v in t["bbox"]]
+        overlaps = [e for e in bars if e.get("graphic") == t.get("graphic")
+                    and _overlap(tb, [float(v) for v in e["bbox"]])[0] > 3
+                    and _overlap(tb, [float(v) for v in e["bbox"]])[1] > 3]
+        for e in overlaps:
+            eb = [float(v) for v in e["bbox"]]
+            contained = tb[0] >= eb[0] - 2 and tb[1] >= eb[1] - 2 and tb[2] <= eb[2] + 2 and tb[3] <= eb[3] + 2
+            if not contained:
+                issues.append(f"{t.get('graphic')} label '{t.get('text')}' crosses a chart bar")
+                break
     per: dict[str, list[list[float]]] = {}
     for g, kind, bb in items:
         # axes are thin lines; count them, plus boxes/text/bars/areas
